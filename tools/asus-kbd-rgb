@@ -158,6 +158,22 @@ def main():
     sub.add_parser("auto")
     args = ap.parse_args()
 
+    led = "/sys/class/leds/asus:rgb:kbd_backlight"
+    if not args.device and args.cmd in ("color", "off", "auto") and os.access(
+            os.path.join(led, "autonomous"), os.W_OK):
+        def _w(f, v):
+            with open(os.path.join(led, f), "w") as fh:
+                fh.write(v)
+        if args.cmd == "color":
+            br = max(0, min(100, args.brightness))
+            _w("multi_intensity", "%d %d %d" % args.rgb)
+            _w("brightness", str(round(br * 255 / 100)))
+        elif args.cmd == "off":
+            _w("brightness", "0")
+        elif args.cmd == "auto":
+            _w("autonomous", "1")
+        return
+
     path = args.device or find_hidraw()
     if not path:
         sys.exit("ASUS LampArray keyboard (0B05:5570) not found")

@@ -1,0 +1,42 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Save / restore the keyboard RGB state across reboots (like systemd-backlight).
+# Usage: asus-kbd-rgb-state save|restore
+LED=/sys/class/leds/asus:rgb:kbd_backlight
+STATE_DIR=/var/lib/asus-kbd-rgb
+STATE=$STATE_DIR/state
+
+wait_led() {
+    # the module may still be probing during early boot
+    i=0
+    while [ ! -w "$LED/autonomous" ] && [ $i -lt 100 ]; do
+        sleep 0.1; i=$((i + 1))
+    done
+    [ -w "$LED/autonomous" ] || { echo "LED device $LED not available" >&2; exit 1; }
+}
+
+case "$1" in
+save)
+    [ -r "$LED/multi_intensity" ] || exit 0
+    mkdir -p "$STATE_DIR"
+    {
+        echo "AUTONOMOUS=$(cat "$LED/autonomous")"
+        echo "BRIGHTNESS=$(cat "$LED/brightness")"
+        echo "INTENSITY=\"$(cat "$LED/multi_intensity")\""
+    } > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+    ;;
+restore)
+    [ -r "$STATE" ] || exit 0
+    wait_led
+    AUTONOMOUS=1 BRIGHTNESS=255 INTENSITY="255 255 255"
+    . "$STATE"
+    if [ "$AUTONOMOUS" = 0 ]; then
+        echo "$INTENSITY" > "$LED/multi_intensity"
+        echo "$BRIGHTNESS" > "$LED/brightness"   # applies + switches to host mode
+    else
+        echo 1 > "$LED/autonomous"
+    fi
+    ;;
+*)
+    echo "usage: $0 save|restore" >&2; exit 2 ;;
+esac

@@ -4,12 +4,17 @@
 cd "$(dirname "$0")"
 NAME=hid-asus-lamparray
 VER=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' driver/dkms.conf)
+systemctl disable --now asus-kbd-rgb.service 2>/dev/null || true
 modprobe -r $NAME 2>/dev/null
 dkms remove -m $NAME -v "$VER" --all 2>/dev/null
 rm -rf /usr/src/$NAME-"$VER" /etc/modules-load.d/$NAME.conf \
        /usr/local/bin/asus-kbd-rgb /usr/local/bin/asus-kbd-rgb-gui \
+       /usr/local/bin/asus-kbd-rgb-state \
        /usr/local/share/applications/asus-kbd-rgb-gui.desktop \
        /etc/xdg/autostart/asus-kbd-rgb-restore.desktop \
-       /etc/udev/rules.d/99-asus-kbd-rgb.rules
+       /etc/udev/rules.d/99-asus-kbd-rgb.rules \
+       /etc/systemd/system/asus-kbd-rgb.service \
+       /var/lib/asus-kbd-rgb
+systemctl daemon-reload 2>/dev/null || true
 udevadm control --reload
 echo "Uninstalled."

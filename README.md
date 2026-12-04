@@ -81,8 +81,9 @@ sudo ./install.sh
 
 `install.sh` builds and installs the module with DKMS, loads it at boot,
 installs the CLI and GUI to `/usr/local/bin`, a udev rule (so your user can
-change the colour without root), an app-menu entry and an autostart entry
-that restores your last colour at login.
+change the colour without root), an app-menu entry, a systemd service
+(`asus-kbd-rgb.service`) that saves the colour on shutdown and restores it on
+boot, and a login autostart entry.
 
 Uninstall with `sudo ./uninstall.sh`.
 
@@ -138,8 +139,8 @@ cat $L/lamp_count $L/min_update_interval_us
 
 ```
 driver/   hid-asus-lamparray.c, Makefile, dkms.conf
-tools/    asus-kbd-rgb (CLI), asus-kbd-rgb-gui (GTK 4 GUI)
-data/     udev rule, .desktop files
+tools/    asus-kbd-rgb (CLI), asus-kbd-rgb-gui (GTK 4 GUI), asus-kbd-rgb-state
+data/     udev rule, systemd service, .desktop files
 scripts/  diagnose.sh, test-module.sh
 ```
 

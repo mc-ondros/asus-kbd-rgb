@@ -1,0 +1,16 @@
+[Unit]
+Description=Save/restore ASUS keyboard RGB colour
+Documentation=https://github.com/mc-ondros/asus-kbd-rgb
+After=systemd-modules-load.service
+RequiresMountsFor=/var/lib/asus-kbd-rgb
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/asus-kbd-rgb-state restore
+ExecStop=/usr/local/bin/asus-kbd-rgb-state save
+
+[Install]
+WantedBy=multi-user.target
