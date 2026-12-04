@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+asus-kbd-rgb - control the HID LampArray RGB keyboard backlight of ASUS
+Vivobook laptops (ITE5570, 0B05:5570) directly through /dev/hidraw.
+
+Works with or without the hid-asus-lamparray kernel module loaded.
+Needs read/write access to the hidraw node (run as root or install the
+supplied udev rule).
+
+  asus-kbd-rgb info                 show LampArray attributes
+  asus-kbd-rgb lamps                dump attributes of every lamp
+  asus-kbd-rgb color ff0000 [-b N]  set all lamps (brightness 0-100 %)
+  asus-kbd-rgb lamp ID ff00ff       set one lamp (per-key models)
+  asus-kbd-rgb off                  all lamps off (host mode)
+  asus-kbd-rgb auto                 give control back to the firmware
+"""
+import argparse
+import fcntl
+import glob
+import os
+import struct
+import sys
+
+VID, PID = 0x0B05, 0x5570
+
+RID_ATTRIBUTES = 0x41
+RID_ATTR_REQUEST = 0x42
+RID_ATTR_RESPONSE = 0x43
+RID_MULTI_UPDATE = 0x44
+RID_RANGE_UPDATE = 0x45
+RID_CONTROL = 0x46
+
+KINDS = {1: "keyboard", 2: "mouse", 3: "game controller", 4: "peripheral",
+         5: "scene", 6: "notification", 7: "chassis", 8: "wearable",
+         9: "furniture", 10: "art"}
+
+
+def _ioc(direction, nr, size):
+    return (direction << 30) | (size << 16) | (ord("H") << 8) | nr
+
+
+def HIDIOCSFEATURE(n):
+    return _ioc(3, 0x06, n)
+
+
+def HIDIOCGFEATURE(n):
+    return _ioc(3, 0x07, n)
+
+
+def find_hidraw():
+    for node in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        try:
+            with open(os.path.join(node, "device/uevent")) as f:
+                ue = f.read().upper()
+        except OSError:
+            continue
+        if f"HID_ID=0018:{VID:08X}:{PID:08X}" in ue:
+            return "/dev/" + os.path.basename(node)
+    return None
+
+
+class LampArray:
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_RDWR)
+        self.attrs = self.get_attributes()
+        self.levels = (255, 255, 255, 255)
+        try:
+            la = self.get_lamp(0)
+            self.levels = la["levels"]
+        except OSError:
+            pass
+
+    def close(self):
+        os.close(self.fd)
+
+    def get_feature(self, rid, length):
+        buf = bytearray(length)
+        buf[0] = rid
+        fcntl.ioctl(self.fd, HIDIOCGFEATURE(length), buf, True)
+        return bytes(buf)
+
+    def set_feature(self, data):
+        buf = bytearray(data)
+        fcntl.ioctl(self.fd, HIDIOCSFEATURE(len(buf)), buf, True)
+
+    def get_attributes(self):
+        d = self.get_feature(RID_ATTRIBUTES, 23)
+        count, w, h, depth, kind, interval = struct.unpack_from("<HIIIII", d, 1)
+        return dict(count=count, width=w, height=h, depth=depth,
+                    kind=kind, interval=interval)
+
+    def get_lamp(self, lamp_id):
+        self.set_feature(struct.pack("<BH", RID_ATTR_REQUEST, lamp_id))
+        d = self.get_feature(RID_ATTR_RESPONSE, 29)
+        lid, x, y, z, lat, purp = struct.unpack_from("<HIIIII", d, 1)
+        levels = tuple(d[23:27])
+        return dict(id=lid, x=x, y=y, z=z, latency=lat, purposes=purp,
+                    levels=levels, programmable=d[27], binding=d[28])
+
+    def _scale(self, val, idx):
+        lv = self.levels[idx]
+        if lv <= 1:
+            return 1 if (lv == 1 and val) else 0
+        return round(val * (lv - 1) / 255)
+
+    def _rgbi(self, r, g, b):
+        i = 255 if (r or g or b) else 0
+        return (self._scale(r, 0), self._scale(g, 1),
+                self._scale(b, 2), self._scale(i, 3))
+
+    def autonomous(self, on):
+        self.set_feature(bytes([RID_CONTROL, 1 if on else 0]))
+
+    def fill(self, r, g, b):
+        self.autonomous(False)
+        last = max(self.attrs["count"] - 1, 0)
+        self.set_feature(struct.pack("<BBHH4B", RID_RANGE_UPDATE, 1, 0, last,
+                                     *self._rgbi(r, g, b)))
+
+    def set_lamps(self, mapping):
+        """mapping: {lamp_id: (r, g, b)} – sent in chunks of 8."""
+        self.autonomous(False)
+        items = list(mapping.items())
+        for off in range(0, len(items), 8):
+            chunk = items[off:off + 8]
+            flags = 1 if off + 8 >= len(items) else 0
+            ids = [c[0] for c in chunk] + [0] * (8 - len(chunk))
+            cols = []
+            for _, (r, g, b) in chunk:
+                cols += self._rgbi(r, g, b)
+            cols += [0] * (32 - len(cols))
+            self.set_feature(struct.pack("<BBB8H32B", RID_MULTI_UPDATE,
+                                         len(chunk), flags, *ids, *cols))
+
+
+def parse_color(s):
+    s = s.lstrip("#")
+    if len(s) != 6:
+        raise argparse.ArgumentTypeError("colour must be RRGGBB")
+    return tuple(int(s[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-d", "--device", help="hidraw node (auto-detected)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("info")
+    sub.add_parser("lamps")
+    c = sub.add_parser("color")
+    c.add_argument("rgb", type=parse_color)
+    c.add_argument("-b", "--brightness", type=int, default=100)
+    l = sub.add_parser("lamp")
+    l.add_argument("id", type=int)
+    l.add_argument("rgb", type=parse_color)
+    sub.add_parser("off")
+    sub.add_parser("auto")
+    args = ap.parse_args()
+
+    path = args.device or find_hidraw()
+    if not path:
+        sys.exit("ASUS LampArray keyboard (0B05:5570) not found")
+    try:
+        la = LampArray(path)
+    except PermissionError:
+        sys.exit(f"permission denied on {path} - run as root or install the udev rule")
+
+    a = la.attrs
+    if args.cmd == "info":
+        print(f"device        : {path}")
+        print(f"lamp count    : {a['count']}")
+        print(f"kind          : {KINDS.get(a['kind'], a['kind'])}")
+        print(f"bounding box  : {a['width']} x {a['height']} x {a['depth']} um")
+        print(f"min interval  : {a['interval']} us")
+        print(f"lamp0 levels  : R/G/B/I = {la.levels}")
+    elif args.cmd == "lamps":
+        for i in range(a["count"]):
+            m = la.get_lamp(i)
+            print(f"lamp {m['id']:3d}: pos=({m['x']},{m['y']},{m['z']}) "
+                  f"levels={m['levels']} prog={m['programmable']} "
+                  f"key=0x{m['binding']:02x} purposes=0x{m['purposes']:x}")
+    elif args.cmd == "color":
+        k = max(0, min(100, args.brightness)) / 100
+        la.fill(*(round(v * k) for v in args.rgb))
+    elif args.cmd == "lamp":
+        la.set_lamps({args.id: args.rgb})
+    elif args.cmd == "off":
+        la.fill(0, 0, 0)
+    elif args.cmd == "auto":
+        la.autonomous(True)
+    la.close()
+
+
+if __name__ == "__main__":
+    main()

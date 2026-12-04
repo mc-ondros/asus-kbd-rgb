@@ -1,0 +1,39 @@
+#!/bin/sh
+# Install hid-asus-lamparray (DKMS), the CLI/GUI tools, udev rule and desktop entries.
+set -e
+[ "$(id -u)" = 0 ] || { echo "Please run with sudo: sudo $0"; exit 1; }
+cd "$(dirname "$0")"
+
+NAME=hid-asus-lamparray
+VER=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' driver/dkms.conf)
+SRC=/usr/src/$NAME-$VER
+
+command -v dkms >/dev/null || { echo "dkms is required (e.g. pacman -S dkms / apt install dkms)"; exit 1; }
+
+echo "==> Installing kernel module via DKMS"
+dkms remove -m $NAME -v "$VER" --all >/dev/null 2>&1 || true
+rm -rf "$SRC"
+mkdir -p "$SRC"
+cp driver/hid-asus-lamparray.c driver/Makefile driver/dkms.conf "$SRC/"
+dkms install -m $NAME -v "$VER"
+echo "$NAME" > /etc/modules-load.d/$NAME.conf
+
+echo "==> Installing tools"
+install -Dm755 tools/asus-kbd-rgb      /usr/local/bin/asus-kbd-rgb
+install -Dm755 tools/asus-kbd-rgb-gui  /usr/local/bin/asus-kbd-rgb-gui
+install -Dm644 data/asus-kbd-rgb-gui.desktop     /usr/local/share/applications/asus-kbd-rgb-gui.desktop
+install -Dm644 data/asus-kbd-rgb-restore.desktop /etc/xdg/autostart/asus-kbd-rgb-restore.desktop
+install -Dm644 data/99-asus-kbd-rgb.rules        /etc/udev/rules.d/99-asus-kbd-rgb.rules
+
+echo "==> Loading module"
+udevadm control --reload
+modprobe -r $NAME 2>/dev/null || true
+modprobe $NAME
+udevadm settle
+
+if [ -d /sys/class/leds/asus:rgb:kbd_backlight ]; then
+    echo "Done: /sys/class/leds/asus:rgb:kbd_backlight is ready."
+    echo "Open 'Keyboard RGB' from your app menu or run asus-kbd-rgb-gui."
+else
+    echo "Module installed but LED device not found; check: dmesg | grep -i lamparray"
+fi

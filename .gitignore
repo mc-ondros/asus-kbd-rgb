@@ -1,0 +1,13 @@
+# kernel build artefacts
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+*.order
+*.symvers
+.tmp_versions/
+# python
+__pycache__/
+# diagnostics output
+diag*.txt

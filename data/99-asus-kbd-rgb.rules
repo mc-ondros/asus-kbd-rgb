@@ -1,0 +1,10 @@
+# ASUS Vivobook LampArray RGB keyboard (ITE5570, 0B05:5570)
+# Let local users change the keyboard colour without root.
+
+# Raw HID node (used by asus-kbd-rgb / asus-kbd-rgb-gui when the module is not loaded)
+KERNEL=="hidraw*", KERNELS=="0018:0B05:5570.*", MODE="0660", GROUP="users", TAG+="uaccess"
+
+# LED class device created by hid-asus-lamparray ("bind" fires after probe,
+# when all sysfs attributes exist)
+ACTION=="bind", SUBSYSTEM=="hid", DRIVER=="hid-asus-lamparray", \
+  RUN+="/bin/sh -c 'cd /sys%p/leds/asus:rgb:kbd_backlight && chgrp users brightness multi_intensity autonomous && chmod g+w brightness multi_intensity autonomous'"

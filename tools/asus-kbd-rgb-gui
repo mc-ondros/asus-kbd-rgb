@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+asus-kbd-rgb-gui - small GTK 4 GUI for the ASUS Vivobook LampArray RGB keyboard.
+
+Backends (first usable one wins):
+  1. /sys/class/leds/asus:rgb:kbd_backlight  (hid-asus-lamparray module)
+  2. /dev/hidraw*                             (direct, via asus-kbd-rgb)
+
+  asus-kbd-rgb-gui            open the window
+  asus-kbd-rgb-gui --restore  re-apply the last saved colour and exit
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+LED = "/sys/class/leds/asus:rgb:kbd_backlight"
+CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME",
+                                     os.path.expanduser("~/.config")),
+                      "asus-kbd-rgb.json")
+UDEV_RULE = r"""# ASUS Vivobook LampArray RGB keyboard (ITE5570, 0B05:5570)
+# Let local users change the keyboard colour without root.
+
+# Raw HID node (used by asus-kbd-rgb / asus-kbd-rgb-gui when the module is not loaded)
+KERNEL=="hidraw*", KERNELS=="0018:0B05:5570.*", MODE="0660", GROUP="users", TAG+="uaccess"
+
+# LED class device created by hid-asus-lamparray ("bind" fires after probe,
+# when all sysfs attributes exist)
+ACTION=="bind", SUBSYSTEM=="hid", DRIVER=="hid-asus-lamparray", \
+  RUN+="/bin/sh -c 'cd /sys%p/leds/asus:rgb:kbd_backlight && chgrp users brightness multi_intensity autonomous && chmod g+w brightness multi_intensity autonomous'"
+"""
+PRESETS = ["#ffffff", "#ff0000", "#ff6a00", "#ffd000", "#00ff00", "#00ffcc",
+           "#00aaff", "#0000ff", "#8000ff", "#ff00ff", "#ff0066", "#ffb070"]
+
+
+def load_cli_module():
+    for p in (os.path.join(HERE, "asus-kbd-rgb"), "/usr/local/bin/asus-kbd-rgb"):
+        if os.path.exists(p):
+            loader = importlib.machinery.SourceFileLoader("asus_kbd_rgb", p)
+            spec = importlib.util.spec_from_loader("asus_kbd_rgb", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            return mod
+    return None
+
+
+class SysfsBackend:
+    name = "kernel driver"
+
+    def __init__(self):
+        for f in ("brightness", "multi_intensity", "autonomous"):
+            if not os.access(os.path.join(LED, f), os.W_OK):
+                raise PermissionError(LED)
+
+    def _w(self, f, v):
+        with open(os.path.join(LED, f), "w") as fh:
+            fh.write(v)
+
+    def set(self, r, g, b, bright):
+        self._w("multi_intensity", f"{r} {g} {b}")
+        self._w("brightness", str(round(bright * 255 / 100)))
+
+    def auto(self):
+        self._w("autonomous", "1")
+
+
+class HidrawBackend:
+    name = "hidraw"
+
+    def __init__(self):
+        mod = load_cli_module()
+        if not mod:
+            raise FileNotFoundError("asus-kbd-rgb not found")
+        path = mod.find_hidraw()
+        if not path:
+            raise FileNotFoundError("keyboard not found")
+        self.la = mod.LampArray(path)   # raises PermissionError
+
+    def set(self, r, g, b, bright):
+        k = bright / 100
+        self.la.fill(round(r * k), round(g * k), round(b * k))
+
+    def auto(self):
+        self.la.autonomous(True)
+
+
+def open_backend():
+    errors = []
+    for cls in (SysfsBackend, HidrawBackend):
+        try:
+            return cls(), None
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+    perm = any(isinstance(e, PermissionError) for e in errors)
+    return None, ("permission" if perm else "; ".join(map(str, errors)))
+
+
+def load_cfg():
+    try:
+        with open(CONFIG) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"color": "#00aaff", "brightness": 100, "auto": False}
+
+
+def save_cfg(cfg):
+    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+    with open(CONFIG, "w") as f:
+        json.dump(cfg, f)
+
+
+def hex_to_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+CSS = b"""
+.preview { min-height: 70px; border-radius: 8px; font-size: 15px; font-weight: bold; }
+.swatch  { min-width: 34px; min-height: 26px; border-radius: 5px; padding: 0; }
+"""
+
+
+class Window(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Keyboard RGB")
+        self.set_default_size(380, -1)
+        self.set_icon_name("input-keyboard")
+        self.cfg = load_cfg()
+        self.rgb = list(hex_to_rgb(self.cfg.get("color", "#00aaff")))
+        self.backend = None
+        self._sync = True
+        self._pending = 0
+        self.css = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), self.css,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
+                      margin_top=14, margin_bottom=14,
+                      margin_start=14, margin_end=14)
+        self.set_child(box)
+
+        # preview / picker
+        self.preview = Gtk.Button()
+        self.preview.add_css_class("preview")
+        self.preview.set_tooltip_text("Click to pick any colour")
+        self.preview.connect("clicked", self.pick)
+        box.append(self.preview)
+
+        # presets
+        grid = Gtk.Grid(column_spacing=6, row_spacing=6,
+                        halign=Gtk.Align.CENTER)
+        for i, hexc in enumerate(PRESETS):
+            b = Gtk.Button()
+            b.add_css_class("swatch")
+            b.add_css_class("sw" + hexc[1:])
+            b.connect("clicked", lambda _b, c=hexc: self.set_color(hex_to_rgb(c)))
+            grid.attach(b, i % 6, i // 6, 1, 1)
+        box.append(grid)
+
+        # sliders
+        self.scales = {}
+        sgrid = Gtk.Grid(column_spacing=8, row_spacing=2)
+        for row, (key, label, mx) in enumerate((("r", "Red", 255),
+                                                ("g", "Green", 255),
+                                                ("b", "Blue", 255),
+                                                ("br", "Brightness", 100))):
+            sgrid.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
+            sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, mx, 1)
+            sc.set_hexpand(True)
+            sc.set_draw_value(True)
+            sc.set_value_pos(Gtk.PositionType.RIGHT)
+            sc.set_digits(0)
+            if key == "br":
+                sc.set_format_value_func(lambda _s, v: f"{int(v)}%")
+            sc.connect("value-changed", self.scales_changed)
+            sgrid.attach(sc, 1, row, 1, 1)
+            self.scales[key] = sc
+        box.append(sgrid)
+
+        # buttons
+        bb = Gtk.Box(spacing=8, homogeneous=True)
+        off = Gtk.Button(label="Off")
+        off.connect("clicked", lambda _b: self.scales["br"].set_value(0))
+        auto = Gtk.Button(label="Firmware default")
+        auto.set_tooltip_text("Hand lighting control back to the keyboard firmware")
+        auto.connect("clicked", self.firmware_mode)
+        bb.append(off)
+        bb.append(auto)
+        box.append(bb)
+
+        self.status = Gtk.Label(xalign=0)
+        self.status.add_css_class("dim-label")
+        box.append(self.status)
+
+        self.scales["br"].set_value(int(self.cfg.get("brightness", 100)))
+        self.set_color(self.rgb, apply=False)
+        self._sync = False
+
+        GLib.idle_add(self.connect_backend)
+
+    # --- styling ------------------------------------------------------
+    def update_css(self):
+        r, g, b = self.rgb
+        light = (0.299 * r + 0.587 * g + 0.114 * b) > 150
+        css = CSS + (f".preview {{ background: rgb({r},{g},{b}); "
+                     f"color: {'black' if light else 'white'}; }}\n").encode()
+        for h in PRESETS:
+            css += f".sw{h[1:]} {{ background: {h}; }}\n".encode()
+        self.css.load_from_string(css.decode())
+        self.preview.set_label(f"#{r:02X}{g:02X}{b:02X}  –  click to pick")
+
+    # --- backend ------------------------------------------------------
+    def connect_backend(self):
+        self.backend, err = open_backend()
+        if self.backend:
+            self.status.set_label(f"Connected ({self.backend.name})")
+            if not self.cfg.get("auto"):
+                self.apply()
+        elif err == "permission":
+            self.status.set_label("No permission to access the keyboard")
+            dlg = Gtk.AlertDialog(
+                message="Permission needed",
+                detail="Your user cannot access the keyboard lighting yet.\n\n"
+                       "Install a udev rule? (asks for your password once)",
+                buttons=["Cancel", "Grant access"], default_button=1,
+                cancel_button=0)
+            dlg.choose(self, None, self._perm_answer)
+        else:
+            self.status.set_label(f"Keyboard not available: {err}")
+        return False
+
+    def _perm_answer(self, dlg, res):
+        try:
+            if dlg.choose_finish(res) != 1:
+                return
+        except GLib.Error:
+            return
+        script = ("cat > /etc/udev/rules.d/99-asus-kbd-rgb.rules && "
+                  "udevadm control --reload && "
+                  "udevadm trigger --subsystem-match=hidraw && "
+                  "udevadm trigger --subsystem-match=hid --action=bind && "
+                  "udevadm settle")
+        r = subprocess.run(["pkexec", "sh", "-c", script],
+                           input=UDEV_RULE, text=True)
+        if r.returncode == 0:
+            self.backend, err = open_backend()
+            if self.backend:
+                self.status.set_label(f"Connected ({self.backend.name})")
+                self.apply()
+            else:
+                self.status.set_label(f"Still no access: {err} (try re-login)")
+
+    # --- logic --------------------------------------------------------
+    def set_color(self, rgb, apply=True):
+        self.rgb = list(rgb)
+        prev, self._sync = self._sync, True
+        for k, v in zip("rgb", self.rgb):
+            self.scales[k].set_value(v)
+        self._sync = prev
+        self.update_css()
+        if apply:
+            self.schedule_apply()
+
+    def scales_changed(self, _sc):
+        if self._sync:
+            return
+        self.rgb = [int(self.scales[k].get_value()) for k in "rgb"]
+        self.update_css()
+        self.schedule_apply()
+
+    def schedule_apply(self):
+        # throttle hardware writes while dragging
+        if not self._pending:
+            self._pending = GLib.timeout_add(40, self._apply_cb)
+
+    def _apply_cb(self):
+        self._pending = 0
+        self.apply()
+        return False
+
+    def pick(self, _b):
+        dlg = Gtk.ColorDialog(title="Keyboard colour", with_alpha=False)
+        cur = Gdk.RGBA()
+        cur.parse("#%02x%02x%02x" % tuple(self.rgb))
+        dlg.choose_rgba(self, cur, None, self._picked)
+
+    def _picked(self, dlg, res):
+        try:
+            c = dlg.choose_rgba_finish(res)
+        except GLib.Error:
+            return
+        self.set_color((round(c.red * 255), round(c.green * 255),
+                        round(c.blue * 255)))
+
+    def apply(self):
+        br = int(self.scales["br"].get_value())
+        self.cfg = {"color": "#%02x%02x%02x" % tuple(self.rgb),
+                    "brightness": br, "auto": False}
+        save_cfg(self.cfg)
+        if not self.backend:
+            return
+        try:
+            self.backend.set(*self.rgb, br)
+            self.status.set_label(f"Connected ({self.backend.name})")
+        except OSError as e:
+            self.status.set_label(f"Write failed: {e}")
+
+    def firmware_mode(self, _b):
+        self.cfg["auto"] = True
+        save_cfg(self.cfg)
+        if self.backend:
+            try:
+                self.backend.auto()
+                self.status.set_label("Firmware controls the lighting")
+            except OSError as e:
+                self.status.set_label(f"Write failed: {e}")
+
+
+def restore():
+    cfg = load_cfg()
+    be, err = open_backend()
+    if not be:
+        sys.exit(f"cannot open keyboard: {err}")
+    if cfg.get("auto"):
+        be.auto()
+    else:
+        be.set(*hex_to_rgb(cfg["color"]), int(cfg.get("brightness", 100)))
+
+
+def main():
+    if "--restore" in sys.argv:
+        restore()
+        return
+    app = Gtk.Application(application_id="io.github.asus_kbd_rgb_gui")
+    app.connect("activate", lambda a: (a.get_active_window() or Window(a)).present())
+    app.run([sys.argv[0]])
+
+
+if __name__ == "__main__":
+    main()
