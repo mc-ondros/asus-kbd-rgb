@@ -11,3 +11,5 @@
 __pycache__/
 # diagnostics output
 diag*.txt
+# AppImage build output
+dist/

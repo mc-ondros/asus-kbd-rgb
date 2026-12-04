@@ -1,0 +1,21 @@
+post_install() {
+    udevadm control --reload >/dev/null 2>&1 || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable asus-kbd-rgb.service >/dev/null 2>&1 || true
+    echo "==> Load the module now with: sudo modprobe hid-asus-lamparray"
+    echo "==> Enable immediate restore with: sudo systemctl start asus-kbd-rgb.service"
+}
+
+post_upgrade() {
+    post_install
+}
+
+pre_remove() {
+    systemctl disable --now asus-kbd-rgb.service >/dev/null 2>&1 || true
+    modprobe -r hid_asus_lamparray >/dev/null 2>&1 || true
+}
+
+post_remove() {
+    udevadm control --reload >/dev/null 2>&1 || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+}

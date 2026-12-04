@@ -3,6 +3,6 @@ Type=Application
 Name=Keyboard RGB
 Comment=Change the ASUS keyboard backlight colour
 Exec=asus-kbd-rgb-gui
-Icon=input-keyboard
+Icon=asus-kbd-rgb-gui
 Categories=Settings;HardwareSettings;
 Keywords=rgb;keyboard;backlight;led;asus;

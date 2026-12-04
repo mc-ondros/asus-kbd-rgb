@@ -23,6 +23,7 @@ install -Dm755 tools/asus-kbd-rgb       /usr/local/bin/asus-kbd-rgb
 install -Dm755 tools/asus-kbd-rgb-gui   /usr/local/bin/asus-kbd-rgb-gui
 install -Dm755 tools/asus-kbd-rgb-state /usr/local/bin/asus-kbd-rgb-state
 install -Dm644 data/asus-kbd-rgb-gui.desktop     /usr/local/share/applications/asus-kbd-rgb-gui.desktop
+install -Dm644 data/asus-kbd-rgb-gui.svg         /usr/local/share/icons/hicolor/scalable/apps/asus-kbd-rgb-gui.svg
 install -Dm644 data/asus-kbd-rgb-restore.desktop /etc/xdg/autostart/asus-kbd-rgb-restore.desktop
 install -Dm644 data/99-asus-kbd-rgb.rules        /etc/udev/rules.d/99-asus-kbd-rgb.rules
 install -Dm644 data/asus-kbd-rgb.service         /etc/systemd/system/asus-kbd-rgb.service

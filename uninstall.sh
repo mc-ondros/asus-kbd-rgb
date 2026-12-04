@@ -11,6 +11,7 @@ rm -rf /usr/src/$NAME-"$VER" /etc/modules-load.d/$NAME.conf \
        /usr/local/bin/asus-kbd-rgb /usr/local/bin/asus-kbd-rgb-gui \
        /usr/local/bin/asus-kbd-rgb-state \
        /usr/local/share/applications/asus-kbd-rgb-gui.desktop \
+       /usr/local/share/icons/hicolor/scalable/apps/asus-kbd-rgb-gui.svg \
        /etc/xdg/autostart/asus-kbd-rgb-restore.desktop \
        /etc/udev/rules.d/99-asus-kbd-rgb.rules \
        /etc/systemd/system/asus-kbd-rgb.service \

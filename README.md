@@ -65,6 +65,16 @@ for clang-built kernels such as CachyOS). The GUI needs Python 3 with
 PyGObject and GTK 4.
 
 ```sh
+# Arch / CachyOS (from GitHub Releases, or AUR PKGBUILD in packaging/aur/)
+sudo pacman -U asus-kbd-rgb-1.0.0-1-x86_64.pkg.tar.zst
+
+# Debian / Ubuntu (from GitHub Releases)
+sudo apt install ./asus-kbd-rgb_1.0.0_all.deb
+```
+
+Or build and install from source:
+
+```sh
 # Arch / CachyOS
 sudo pacman -S --needed dkms linux-headers python-gobject gtk4
 # Debian / Ubuntu
@@ -87,7 +97,19 @@ boot, and a login autostart entry.
 
 Uninstall with `sudo ./uninstall.sh`.
 
-### Try without installing
+### Try without installing (AppImage or repo)
+
+Download the AppImage from the [Releases](https://github.com/mc-ondros/asus-kbd-rgb/releases) page (requires Python 3, PyGObject, and GTK 4 on the host):
+
+```sh
+chmod +x asus-kbd-rgb-*-x86_64.AppImage
+./asus-kbd-rgb-*-x86_64.AppImage                  # launch GUI
+./asus-kbd-rgb-*-x86_64.AppImage --cli color ff0000
+```
+
+Click **Grant access** in the GUI if prompted to install the udev rule without root. (For the kernel LED sysfs interface and boot-time persistence before login, use `sudo ./install.sh` below.)
+
+Or run directly from the repo:
 
 ```sh
 sudo tools/asus-kbd-rgb color ff0000     # keyboard turns red
@@ -140,8 +162,9 @@ cat $L/lamp_count $L/min_update_interval_us
 ```
 driver/   hid-asus-lamparray.c, Makefile, dkms.conf
 tools/    asus-kbd-rgb (CLI), asus-kbd-rgb-gui (GTK 4 GUI), asus-kbd-rgb-state
-data/     udev rule, systemd service, .desktop files
-scripts/  diagnose.sh, test-module.sh
+data/      udev rule, systemd service, icon, .desktop files
+packaging/ AUR PKGBUILD, Flatpak manifest, RPM spec
+scripts/   diagnose.sh, test-module.sh, build-*.sh
 ```
 
 ## License

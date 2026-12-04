@@ -1,0 +1,26 @@
+app-id: io.github.mc_ondros.asus_kbd_rgb
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+command: asus-kbd-rgb-gui
+
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=all
+  - --filesystem=/sys/class/leds:rw
+  - --share=ipc
+
+modules:
+  - name: asus-kbd-rgb
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 tools/asus-kbd-rgb /app/bin/asus-kbd-rgb
+      - install -Dm755 tools/asus-kbd-rgb-gui /app/bin/asus-kbd-rgb-gui
+      - install -Dm644 data/asus-kbd-rgb-gui.svg /app/share/icons/hicolor/scalable/apps/io.github.mc_ondros.asus_kbd_rgb.svg
+      - sed 's/^Icon=.*/Icon=io.github.mc_ondros.asus_kbd_rgb/' data/asus-kbd-rgb-gui.desktop > io.github.mc_ondros.asus_kbd_rgb.desktop
+      - install -Dm644 io.github.mc_ondros.asus_kbd_rgb.desktop /app/share/applications/io.github.mc_ondros.asus_kbd_rgb.desktop
+    sources:
+      - type: git
+        url: https://github.com/mc-ondros/asus-kbd-rgb.git
+        tag: v1.0.0

@@ -1,0 +1,46 @@
+# Maintainer: mc-ondros <popandrei2005ab@gmail.com>
+pkgname=asus-kbd-rgb
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Linux driver (DKMS), CLI and GTK4 GUI for ASUS Vivobook ITE5570 LampArray RGB keyboard"
+arch=('x86_64')
+url="https://github.com/mc-ondros/asus-kbd-rgb"
+license=('GPL-2.0-or-later')
+depends=('dkms' 'python' 'python-gobject' 'gtk4')
+optdepends=('polkit: grant hidraw access from the GUI')
+install=${pkgname}.install
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    cd "${srcdir}/${pkgname}-${pkgver}"
+    local _dkms_ver
+    _dkms_ver=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' driver/dkms.conf)
+
+    # DKMS module sources
+    install -dm755 "${pkgdir}/usr/src/hid-asus-lamparray-${_dkms_ver}"
+    install -Dm644 driver/hid-asus-lamparray.c driver/Makefile driver/dkms.conf \
+        "${pkgdir}/usr/src/hid-asus-lamparray-${_dkms_ver}/"
+
+    # Load module at boot
+    install -dm755 "${pkgdir}/etc/modules-load.d"
+    echo "hid-asus-lamparray" > "${pkgdir}/etc/modules-load.d/hid-asus-lamparray.conf"
+
+    # CLI, GUI, state helper
+    install -Dm755 tools/asus-kbd-rgb       "${pkgdir}/usr/bin/asus-kbd-rgb"
+    install -Dm755 tools/asus-kbd-rgb-gui   "${pkgdir}/usr/bin/asus-kbd-rgb-gui"
+    install -Dm755 tools/asus-kbd-rgb-state "${pkgdir}/usr/bin/asus-kbd-rgb-state"
+
+    # Desktop, icon, udev, systemd
+    install -Dm644 data/asus-kbd-rgb-gui.desktop \
+        "${pkgdir}/usr/share/applications/asus-kbd-rgb-gui.desktop"
+    install -Dm644 data/asus-kbd-rgb-gui.svg \
+        "${pkgdir}/usr/share/icons/hicolor/scalable/apps/asus-kbd-rgb-gui.svg"
+    install -Dm644 data/asus-kbd-rgb-restore.desktop \
+        "${pkgdir}/etc/xdg/autostart/asus-kbd-rgb-restore.desktop"
+    install -Dm644 data/99-asus-kbd-rgb.rules \
+        "${pkgdir}/usr/lib/udev/rules.d/99-asus-kbd-rgb.rules"
+
+    sed 's|/usr/local/bin/|/usr/bin/|g' data/asus-kbd-rgb.service | \
+        install -Dm644 /dev/stdin "${pkgdir}/usr/lib/systemd/system/asus-kbd-rgb.service"
+}

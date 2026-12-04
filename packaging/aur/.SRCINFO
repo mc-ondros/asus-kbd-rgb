@@ -1,0 +1,17 @@
+pkgbase = asus-kbd-rgb
+	pkgdesc = Linux driver (DKMS), CLI and GTK4 GUI for ASUS Vivobook ITE5570 LampArray RGB keyboard
+	pkgver = 1.0.0
+	pkgrel = 1
+	url = https://github.com/mc-ondros/asus-kbd-rgb
+	install = asus-kbd-rgb.install
+	arch = x86_64
+	license = GPL-2.0-or-later
+	depends = dkms
+	depends = python
+	depends = python-gobject
+	depends = gtk4
+	optdepends = polkit: grant hidraw access from the GUI
+	source = asus-kbd-rgb-1.0.0.tar.gz::https://github.com/mc-ondros/asus-kbd-rgb/archive/refs/tags/v1.0.0.tar.gz
+	sha256sums = SKIP
+
+pkgname = asus-kbd-rgb
