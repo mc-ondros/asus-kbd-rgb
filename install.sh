@@ -19,14 +19,22 @@ dkms install -m $NAME -v "$VER"
 echo "$NAME" > /etc/modules-load.d/$NAME.conf
 
 echo "==> Installing tools"
-install -Dm755 tools/asus-kbd-rgb       /usr/local/bin/asus-kbd-rgb
-install -Dm755 tools/asus-kbd-rgb-gui   /usr/local/bin/asus-kbd-rgb-gui
-install -Dm755 tools/asus-kbd-rgb-state /usr/local/bin/asus-kbd-rgb-state
+install -Dm755 tools/asus-kbd-rgb        /usr/local/bin/asus-kbd-rgb
+install -Dm755 tools/asus-kbd-rgb-gui    /usr/local/bin/asus-kbd-rgb-gui
+install -Dm755 tools/asus-kbd-rgb-state  /usr/local/bin/asus-kbd-rgb-state
+install -Dm755 tools/asus-kbd-rgb-hotkey /usr/local/bin/asus-kbd-rgb-hotkey
 install -Dm644 data/asus-kbd-rgb-gui.desktop     /usr/local/share/applications/asus-kbd-rgb-gui.desktop
 install -Dm644 data/asus-kbd-rgb-gui.svg         /usr/local/share/icons/hicolor/scalable/apps/asus-kbd-rgb-gui.svg
 install -Dm644 data/asus-kbd-rgb-restore.desktop /etc/xdg/autostart/asus-kbd-rgb-restore.desktop
 install -Dm644 data/99-asus-kbd-rgb.rules        /etc/udev/rules.d/99-asus-kbd-rgb.rules
 install -Dm644 data/asus-kbd-rgb.service         /etc/systemd/system/asus-kbd-rgb.service
+install -Dm644 data/asus-kbd-rgb-hotkey.service  /etc/systemd/system/asus-kbd-rgb-hotkey.service
+
+install -dm775 -g users /var/lib/asus-kbd-rgb
+if [ -f /var/lib/asus-kbd-rgb/hotkey.json ]; then
+    chgrp users /var/lib/asus-kbd-rgb/hotkey.json
+    chmod 664 /var/lib/asus-kbd-rgb/hotkey.json
+fi
 
 echo "==> Loading module"
 udevadm control --reload
@@ -35,6 +43,7 @@ modprobe $NAME
 udevadm settle
 systemctl daemon-reload
 systemctl enable --now asus-kbd-rgb.service >/dev/null 2>&1 || true
+systemctl enable --now asus-kbd-rgb-hotkey.service >/dev/null 2>&1 || true
 
 if [ -d /sys/class/leds/asus:rgb:kbd_backlight ]; then
     echo "Done: /sys/class/leds/asus:rgb:kbd_backlight is ready."

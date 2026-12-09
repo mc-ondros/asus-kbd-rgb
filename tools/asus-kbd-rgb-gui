@@ -28,6 +28,12 @@ LED = "/sys/class/leds/asus:rgb:kbd_backlight"
 CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME",
                                      os.path.expanduser("~/.config")),
                       "asus-kbd-rgb.json")
+SYS_HOTKEY_CFG = "/var/lib/asus-kbd-rgb/hotkey.json"
+USER_HOTKEY_CFG = os.path.join(os.environ.get("XDG_CONFIG_HOME",
+                                              os.path.expanduser("~/.config")),
+                               "asus-kbd-rgb-hotkey.json")
+DEFAULT_CYCLE = ["#ffffff", "#ff0000", "#ff6a00", "#ffd000", "#00ff00",
+                 "#00ffcc", "#00aaff", "#0000ff", "#8000ff", "#ff00ff"]
 UDEV_RULE = r"""# ASUS Vivobook LampArray RGB keyboard (ITE5570, 0B05:5570)
 # Let local users change the keyboard colour without root.
 
@@ -127,7 +133,46 @@ def hex_to_rgb(h):
 CSS = b"""
 .preview { min-height: 70px; border-radius: 8px; font-size: 15px; font-weight: bold; }
 .swatch  { min-width: 34px; min-height: 26px; border-radius: 5px; padding: 0; }
+.chip    { min-width: 24px; min-height: 20px; border-radius: 4px; padding: 0; }
 """
+
+
+def hotkey_cfg_path():
+    if os.access(SYS_HOTKEY_CFG, os.W_OK) or (
+        not os.path.exists(SYS_HOTKEY_CFG)
+        and os.access(os.path.dirname(SYS_HOTKEY_CFG), os.W_OK)
+    ):
+        return SYS_HOTKEY_CFG
+    return USER_HOTKEY_CFG
+
+
+def load_hotkey_cfg():
+    base = {
+        "enabled": False,
+        "modifiers": ["Ctrl", "Alt"],
+        "key": "C",
+        "evdev_code": 46,
+        "colors": list(DEFAULT_CYCLE),
+        "index": 0,
+    }
+    for p in (hotkey_cfg_path(), SYS_HOTKEY_CFG, USER_HOTKEY_CFG):
+        try:
+            with open(p) as f:
+                data = json.load(f)
+            base.update(data)
+            return base
+        except (OSError, ValueError):
+            continue
+    return base
+
+
+def save_hotkey_cfg(hcfg):
+    p = hotkey_cfg_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(hcfg, f, indent=2)
+    os.replace(tmp, p)
 
 
 class Window(Gtk.ApplicationWindow):
@@ -199,12 +244,50 @@ class Window(Gtk.ApplicationWindow):
         bb.append(auto)
         box.append(bb)
 
+        # global shortcut & cycle colours
+        self.hcfg = load_hotkey_cfg()
+        self._recording = False
+        box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+
+        srow = Gtk.Box(spacing=8)
+        srow.append(Gtk.Label(label="Global shortcut", xalign=0, hexpand=True))
+        self.hk_switch = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.hk_switch.set_active(bool(self.hcfg.get("enabled")))
+        self.hk_switch.connect("state-set", self.on_hk_toggle)
+        srow.append(self.hk_switch)
+
+        self.hk_btn = Gtk.Button()
+        self.hk_btn.set_tooltip_text("Click and press any key combination")
+        self.hk_btn.connect("clicked", self.start_record)
+        srow.append(self.hk_btn)
+        box.append(srow)
+
+        crow = Gtk.Box(spacing=6)
+        crow.append(Gtk.Label(label="Cycle:", xalign=0))
+        self.cycle_box = Gtk.Box(spacing=4, hexpand=True)
+        crow.append(self.cycle_box)
+        add_btn = Gtk.Button(label="+")
+        add_btn.set_tooltip_text("Add current colour to cycle list")
+        add_btn.connect("clicked", self.add_cycle_color)
+        rst_btn = Gtk.Button(label="Reset")
+        rst_btn.set_tooltip_text("Reset cycle colours to default")
+        rst_btn.connect("clicked", self.reset_cycle_colors)
+        crow.append(add_btn)
+        crow.append(rst_btn)
+        box.append(crow)
+
+        kctrl = Gtk.EventControllerKey()
+        kctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        kctrl.connect("key-pressed", self.on_key_pressed)
+        self.add_controller(kctrl)
+
         self.status = Gtk.Label(xalign=0)
         self.status.add_css_class("dim-label")
         box.append(self.status)
 
         self.scales["br"].set_value(int(self.cfg.get("brightness", 100)))
         self.set_color(self.rgb, apply=False)
+        self.refresh_hotkey_ui()
         self._sync = False
 
         GLib.idle_add(self.connect_backend)
@@ -217,8 +300,110 @@ class Window(Gtk.ApplicationWindow):
                      f"color: {'black' if light else 'white'}; }}\n").encode()
         for h in PRESETS:
             css += f".sw{h[1:]} {{ background: {h}; }}\n".encode()
+        for h in set(self.hcfg.get("colors", [])):
+            hx = h.lstrip("#")
+            if len(hx) == 6:
+                css += f".ch{hx} {{ background: #{hx}; }}\n".encode()
         self.css.load_from_string(css.decode())
         self.preview.set_label(f"#{r:02X}{g:02X}{b:02X}  –  click to pick")
+
+    # --- global shortcut ----------------------------------------------
+    def refresh_hotkey_ui(self):
+        mods = self.hcfg.get("modifiers") or []
+        key = self.hcfg.get("key") or "?"
+        label = " + ".join(list(mods) + [key])
+        self.hk_btn.set_label(label)
+
+        while (ch := self.cycle_box.get_first_child()) is not None:
+            self.cycle_box.remove(ch)
+        colors = self.hcfg.get("colors") or []
+        for idx, hexc in enumerate(colors):
+            b = Gtk.Button()
+            b.add_css_class("chip")
+            b.add_css_class("ch" + hexc.lstrip("#"))
+            b.set_tooltip_text(f"{hexc.upper()} (click to remove)")
+            b.connect("clicked", lambda _b, i=idx: self.remove_cycle_color(i))
+            self.cycle_box.append(b)
+        self.update_css()
+
+    def _save_hcfg(self):
+        try:
+            save_hotkey_cfg(self.hcfg)
+        except OSError as e:
+            self.status.set_label(f"Could not save shortcut: {e}")
+
+    def on_hk_toggle(self, _sw, state):
+        self.hcfg["enabled"] = bool(state)
+        self._save_hcfg()
+        return False
+
+    def start_record(self, _b):
+        self._recording = True
+        self.hk_btn.set_label("Press keys… (Esc cancels)")
+
+    def on_key_pressed(self, _ctrl, keyval, keycode, state):
+        if not self._recording:
+            return False
+        if keyval in (
+            Gdk.KEY_Control_L, Gdk.KEY_Control_R,
+            Gdk.KEY_Alt_L, Gdk.KEY_Alt_R,
+            Gdk.KEY_Shift_L, Gdk.KEY_Shift_R,
+            Gdk.KEY_Super_L, Gdk.KEY_Super_R,
+            Gdk.KEY_Meta_L, Gdk.KEY_Meta_R,
+        ):
+            return True
+
+        mods = []
+        if state & Gdk.ModifierType.CONTROL_MASK:
+            mods.append("Ctrl")
+        if state & Gdk.ModifierType.ALT_MASK:
+            mods.append("Alt")
+        if state & Gdk.ModifierType.SHIFT_MASK:
+            mods.append("Shift")
+        if state & Gdk.ModifierType.SUPER_MASK:
+            mods.append("Super")
+
+        if keyval == Gdk.KEY_Escape and not mods:
+            self._recording = False
+            self.refresh_hotkey_ui()
+            return True
+
+        name = Gdk.keyval_name(keyval) or f"Key{keycode}"
+        if len(name) == 1:
+            name = name.upper()
+        self._recording = False
+        self.hcfg["modifiers"] = mods
+        self.hcfg["key"] = name
+        self.hcfg["evdev_code"] = max(0, int(keycode) - 8)
+        self.hcfg["enabled"] = True
+        self.hk_switch.set_active(True)
+        self._save_hcfg()
+        self.refresh_hotkey_ui()
+        return True
+
+    def add_cycle_color(self, _b):
+        hexc = "#%02x%02x%02x" % tuple(self.rgb)
+        colors = list(self.hcfg.get("colors") or [])
+        colors.append(hexc)
+        self.hcfg["colors"] = colors
+        self._save_hcfg()
+        self.refresh_hotkey_ui()
+
+    def remove_cycle_color(self, idx):
+        colors = list(self.hcfg.get("colors") or [])
+        if len(colors) <= 1:
+            return
+        colors.pop(idx)
+        self.hcfg["colors"] = colors
+        self.hcfg["index"] = self.hcfg.get("index", 0) % len(colors)
+        self._save_hcfg()
+        self.refresh_hotkey_ui()
+
+    def reset_cycle_colors(self, _b):
+        self.hcfg["colors"] = list(DEFAULT_CYCLE)
+        self.hcfg["index"] = 0
+        self._save_hcfg()
+        self.refresh_hotkey_ui()
 
     # --- backend ------------------------------------------------------
     def connect_backend(self):

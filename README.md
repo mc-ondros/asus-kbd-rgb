@@ -123,6 +123,12 @@ sudo scripts/test-module.sh              # temporarily load the module and test 
 
 Launch **Keyboard RGB** from the application menu, or run `asus-kbd-rgb-gui`.
 
+In the **Global shortcut** section you can enable a custom key combination (for
+example `Ctrl + Alt + C`, or any single key) and customize the list of colours
+it cycles through. Once enabled, `asus-kbd-rgb-hotkey.service` listens at the
+evdev level so the shortcut works even when the GUI is closed, right after boot,
+and on both Wayland and X11.
+
 ### CLI
 
 ```sh

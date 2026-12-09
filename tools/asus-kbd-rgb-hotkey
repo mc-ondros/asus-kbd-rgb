@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+asus-kbd-rgb-hotkey - global evdev shortcut daemon to cycle keyboard RGB colors.
+
+Works even when the GUI is not running (e.g. right after boot, on login
+screens, Wayland, X11, or TTYs). Reads configuration from:
+  /var/lib/asus-kbd-rgb/hotkey.json  (or ~/.config/asus-kbd-rgb-hotkey.json)
+"""
+import argparse
+import fcntl
+import glob
+import importlib.machinery
+import importlib.util
+import json
+import os
+import select
+import signal
+import struct
+import sys
+import time
+
+LED = "/sys/class/leds/asus:rgb:kbd_backlight"
+SYS_CFG = "/var/lib/asus-kbd-rgb/hotkey.json"
+USER_CFG = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+    "asus-kbd-rgb-hotkey.json",
+)
+
+DEFAULT_CFG = {
+    "enabled": False,
+    "modifiers": ["Ctrl", "Alt"],
+    "key": "C",
+    "evdev_code": 46,  # KEY_C
+    "colors": [
+        "#ffffff", "#ff0000", "#ff6a00", "#ffd000", "#00ff00",
+        "#00ffcc", "#00aaff", "#0000ff", "#8000ff", "#ff00ff",
+    ],
+    "index": 0,
+}
+
+# Linux input_event (64-bit): timeval (16B) + type (H) + code (H) + value (i)
+EVENT_FMT = "llHHi"
+EVENT_SIZE = struct.calcsize(EVENT_FMT)
+EV_KEY = 0x01
+
+# EVIOCGBIT(ev, len) = _IOC(_IOC_READ=2, 'E', 0x20 + ev, len)
+def _eviocgbit(ev, length):
+    return (2 << 30) | (length << 16) | (ord("E") << 8) | (0x20 + ev)
+
+MOD_CODES = {
+    29: "Ctrl",   97: "Ctrl",    # KEY_LEFTCTRL, KEY_RIGHTCTRL
+    56: "Alt",    100: "Alt",    # KEY_LEFTALT, KEY_RIGHTALT
+    42: "Shift",  54: "Shift",   # KEY_LEFTSHIFT, KEY_RIGHTSHIFT
+    125: "Super", 126: "Super",  # KEY_LEFTMETA, KEY_RIGHTMETA
+}
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def cfg_path():
+    if os.path.exists(SYS_CFG) or os.access(os.path.dirname(SYS_CFG), os.W_OK):
+        return SYS_CFG
+    return USER_CFG
+
+
+def load_cfg(path=None):
+    p = path or cfg_path()
+    try:
+        with open(p) as f:
+            data = json.load(f)
+        merged = dict(DEFAULT_CFG)
+        merged.update(data)
+        return merged
+    except (OSError, ValueError):
+        return dict(DEFAULT_CFG)
+
+
+def save_cfg(cfg, path=None):
+    p = path or cfg_path()
+    d = os.path.dirname(p)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f, indent=2)
+    os.replace(tmp, p)
+
+
+def _load_cli_module():
+    for p in (os.path.join(HERE, "asus-kbd-rgb"), "/usr/local/bin/asus-kbd-rgb", "/usr/bin/asus-kbd-rgb"):
+        if os.path.exists(p):
+            loader = importlib.machinery.SourceFileLoader("asus_kbd_rgb", p)
+            spec = importlib.util.spec_from_loader("asus_kbd_rgb", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            return mod
+    return None
+
+
+def apply_hex_color(hexc):
+    h = hexc.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    if os.access(os.path.join(LED, "multi_intensity"), os.W_OK):
+        with open(os.path.join(LED, "multi_intensity"), "w") as f:
+            f.write(f"{r} {g} {b}")
+        br_path = os.path.join(LED, "brightness")
+        try:
+            with open(br_path) as f:
+                cur_br = int(f.read().strip())
+        except (OSError, ValueError):
+            cur_br = 255
+        with open(br_path, "w") as f:
+            f.write(str(cur_br if cur_br > 0 else 255))
+        return True
+
+    mod = _load_cli_module()
+    if mod:
+        path = mod.find_hidraw()
+        if path:
+            la = mod.LampArray(path)
+            la.fill(r, g, b)
+            la.close()
+            return True
+    return False
+
+
+def cycle_once(path=None):
+    cfg = load_cfg(path)
+    colors = cfg.get("colors") or DEFAULT_CFG["colors"]
+    idx = (int(cfg.get("index", -1)) + 1) % len(colors)
+    if apply_hex_color(colors[idx]):
+        cfg["index"] = idx
+        try:
+            save_cfg(cfg, path)
+        except OSError:
+            pass
+        return colors[idx]
+    return None
+
+
+def is_keyboard(fd):
+    try:
+        ev_bits = bytearray(8)
+        fcntl.ioctl(fd, _eviocgbit(0, len(ev_bits)), ev_bits, True)
+        if not (ev_bits[0] & (1 << EV_KEY)):
+            return False
+        key_bits = bytearray(96)  # covers keycodes 0..767
+        fcntl.ioctl(fd, _eviocgbit(EV_KEY, len(key_bits)), key_bits, True)
+        # Has standard letter keys (KEY_Q=16..KEY_P=25) or function/backlight keys
+        for code in (16, 30, 44, 59, 228, 229, 230):
+            if key_bits[code // 8] & (1 << (code % 8)):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def open_keyboards():
+    fds = {}
+    for p in sorted(glob.glob("/dev/input/event*")):
+        try:
+            fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            continue
+        if is_keyboard(fd):
+            fds[fd] = p
+        else:
+            os.close(fd)
+    return fds
+
+
+def run_daemon():
+    reload_flag = [True]
+
+    def _sighup(_sig, _frame):
+        reload_flag[0] = True
+
+    signal.signal(signal.SIGHUP, _sighup)
+
+    path = cfg_path()
+    last_mtime = 0.0
+    cfg = DEFAULT_CFG
+    fds = open_keyboards()
+    held_mods = {}  # (fd, code) -> mod_name
+    last_scan = time.monotonic()
+
+    while True:
+        # Reload config on SIGHUP or file modification
+        try:
+            st = os.stat(path)
+            if st.st_mtime != last_mtime:
+                reload_flag[0] = True
+                last_mtime = st.st_mtime
+        except OSError:
+            pass
+
+        if reload_flag[0]:
+            cfg = load_cfg(path)
+            reload_flag[0] = False
+
+        now = time.monotonic()
+        if not fds or now - last_scan > 10.0:
+            new_fds = {}
+            cur_paths = set(fds.values())
+            for p in sorted(glob.glob("/dev/input/event*")):
+                if p in cur_paths:
+                    continue
+                try:
+                    fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
+                except OSError:
+                    continue
+                if is_keyboard(fd):
+                    new_fds[fd] = p
+                else:
+                    os.close(fd)
+            fds.update(new_fds)
+            last_scan = now
+
+        if not fds:
+            time.sleep(2.0)
+            continue
+
+        try:
+            readable, _, _ = select.select(list(fds.keys()), [], [], 2.0)
+        except (OSError, ValueError):
+            readable = []
+            for fd in list(fds.keys()):
+                try:
+                    os.fstat(fd)
+                except OSError:
+                    fds.pop(fd, None)
+                    for k in [k for k in held_mods if k[0] == fd]:
+                        held_mods.pop(k, None)
+
+        for fd in readable:
+            try:
+                data = os.read(fd, EVENT_SIZE * 32)
+            except BlockingIOError:
+                continue
+            except OSError:
+                fds.pop(fd, None)
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                for k in [k for k in held_mods if k[0] == fd]:
+                    held_mods.pop(k, None)
+                continue
+
+            for off in range(0, len(data) - EVENT_SIZE + 1, EVENT_SIZE):
+                _, _, ev_type, code, value = struct.unpack_from(EVENT_FMT, data, off)
+                if ev_type != EV_KEY:
+                    continue
+                if code in MOD_CODES:
+                    if value == 0:
+                        held_mods.pop((fd, code), None)
+                    elif value in (1, 2):
+                        held_mods[(fd, code)] = MOD_CODES[code]
+                    continue
+
+                if value != 1 or not cfg.get("enabled"):
+                    continue
+
+                target = int(cfg.get("evdev_code") or 0)
+                if not target or code != target:
+                    continue
+
+                want_mods = set(cfg.get("modifiers") or [])
+                active_mods = set(held_mods.values())
+                if active_mods == want_mods:
+                    colors = cfg.get("colors") or DEFAULT_CFG["colors"]
+                    if colors:
+                        idx = (int(cfg.get("index", -1)) + 1) % len(colors)
+                        if apply_hex_color(colors[idx]):
+                            cfg["index"] = idx
+                            try:
+                                save_cfg(cfg, path)
+                                last_mtime = os.stat(path).st_mtime
+                            except OSError:
+                                pass
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--cycle-once", action="store_true",
+                    help="Cycle to the next configured colour and exit")
+    args = ap.parse_args()
+    if args.cycle_once:
+        c = cycle_once()
+        if not c:
+            sys.exit("failed to set colour")
+        print(c)
+        return
+    run_daemon()
+
+
+if __name__ == "__main__":
+    main()

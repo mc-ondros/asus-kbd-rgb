@@ -26,10 +26,11 @@ package() {
     install -dm755 "${pkgdir}/etc/modules-load.d"
     echo "hid-asus-lamparray" > "${pkgdir}/etc/modules-load.d/hid-asus-lamparray.conf"
 
-    # CLI, GUI, state helper
-    install -Dm755 tools/asus-kbd-rgb       "${pkgdir}/usr/bin/asus-kbd-rgb"
-    install -Dm755 tools/asus-kbd-rgb-gui   "${pkgdir}/usr/bin/asus-kbd-rgb-gui"
-    install -Dm755 tools/asus-kbd-rgb-state "${pkgdir}/usr/bin/asus-kbd-rgb-state"
+    # CLI, GUI, state helper, hotkey daemon
+    install -Dm755 tools/asus-kbd-rgb        "${pkgdir}/usr/bin/asus-kbd-rgb"
+    install -Dm755 tools/asus-kbd-rgb-gui    "${pkgdir}/usr/bin/asus-kbd-rgb-gui"
+    install -Dm755 tools/asus-kbd-rgb-state  "${pkgdir}/usr/bin/asus-kbd-rgb-state"
+    install -Dm755 tools/asus-kbd-rgb-hotkey "${pkgdir}/usr/bin/asus-kbd-rgb-hotkey"
 
     # Desktop, icon, udev, systemd
     install -Dm644 data/asus-kbd-rgb-gui.desktop \
@@ -43,4 +44,6 @@ package() {
 
     sed 's|/usr/local/bin/|/usr/bin/|g' data/asus-kbd-rgb.service | \
         install -Dm644 /dev/stdin "${pkgdir}/usr/lib/systemd/system/asus-kbd-rgb.service"
+    sed 's|/usr/local/bin/|/usr/bin/|g' data/asus-kbd-rgb-hotkey.service | \
+        install -Dm644 /dev/stdin "${pkgdir}/usr/lib/systemd/system/asus-kbd-rgb-hotkey.service"
 }

@@ -1,0 +1,15 @@
+[Unit]
+Description=Global shortcut daemon for ASUS keyboard RGB colour cycling
+Documentation=https://github.com/mc-ondros/asus-kbd-rgb
+After=systemd-modules-load.service asus-kbd-rgb.service
+RequiresMountsFor=/var/lib/asus-kbd-rgb
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/asus-kbd-rgb-hotkey
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

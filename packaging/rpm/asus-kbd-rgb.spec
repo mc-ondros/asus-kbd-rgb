@@ -29,9 +29,10 @@ install -pm644 driver/hid-asus-lamparray.c driver/Makefile driver/dkms.conf \
 install -dm755 %{buildroot}%{_sysconfdir}/modules-load.d
 echo "hid-asus-lamparray" > %{buildroot}%{_sysconfdir}/modules-load.d/hid-asus-lamparray.conf
 
-install -Dm755 tools/asus-kbd-rgb       %{buildroot}%{_bindir}/asus-kbd-rgb
-install -Dm755 tools/asus-kbd-rgb-gui   %{buildroot}%{_bindir}/asus-kbd-rgb-gui
-install -Dm755 tools/asus-kbd-rgb-state %{buildroot}%{_bindir}/asus-kbd-rgb-state
+install -Dm755 tools/asus-kbd-rgb        %{buildroot}%{_bindir}/asus-kbd-rgb
+install -Dm755 tools/asus-kbd-rgb-gui    %{buildroot}%{_bindir}/asus-kbd-rgb-gui
+install -Dm755 tools/asus-kbd-rgb-state  %{buildroot}%{_bindir}/asus-kbd-rgb-state
+install -Dm755 tools/asus-kbd-rgb-hotkey %{buildroot}%{_bindir}/asus-kbd-rgb-hotkey
 
 install -Dm644 data/asus-kbd-rgb-gui.desktop \
     %{buildroot}%{_datadir}/applications/asus-kbd-rgb-gui.desktop
@@ -43,19 +44,22 @@ install -Dm644 data/99-asus-kbd-rgb.rules \
     %{buildroot}%{_udevrulesdir}/99-asus-kbd-rgb.rules
 sed 's|/usr/local/bin/|/usr/bin/|g' data/asus-kbd-rgb.service | \
     install -Dm644 /dev/stdin %{buildroot}%{_unitdir}/asus-kbd-rgb.service
+sed 's|/usr/local/bin/|/usr/bin/|g' data/asus-kbd-rgb-hotkey.service | \
+    install -Dm644 /dev/stdin %{buildroot}%{_unitdir}/asus-kbd-rgb-hotkey.service
 
 %post
 DKMS_VER=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' %{_usrsrc}/hid-asus-lamparray-*/dkms.conf | head -1)
 dkms add -m hid-asus-lamparray -v "$DKMS_VER" >/dev/null 2>&1 || true
 dkms build -m hid-asus-lamparray -v "$DKMS_VER" >/dev/null 2>&1 || true
 dkms install -m hid-asus-lamparray -v "$DKMS_VER" >/dev/null 2>&1 || true
+install -dm775 -g users /var/lib/asus-kbd-rgb
 udevadm control --reload >/dev/null 2>&1 || true
 systemctl daemon-reload >/dev/null 2>&1 || true
-systemctl enable asus-kbd-rgb.service >/dev/null 2>&1 || true
+systemctl enable asus-kbd-rgb.service asus-kbd-rgb-hotkey.service >/dev/null 2>&1 || true
 
 %preun
 if [ "$1" = 0 ]; then
-    systemctl disable --now asus-kbd-rgb.service >/dev/null 2>&1 || true
+    systemctl disable --now asus-kbd-rgb-hotkey.service asus-kbd-rgb.service >/dev/null 2>&1 || true
     modprobe -r hid_asus_lamparray >/dev/null 2>&1 || true
     DKMS_VER=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' %{_usrsrc}/hid-asus-lamparray-*/dkms.conf | head -1)
     dkms remove -m hid-asus-lamparray -v "$DKMS_VER" --all >/dev/null 2>&1 || true
@@ -69,8 +73,10 @@ fi
 %{_bindir}/asus-kbd-rgb
 %{_bindir}/asus-kbd-rgb-gui
 %{_bindir}/asus-kbd-rgb-state
+%{_bindir}/asus-kbd-rgb-hotkey
 %{_datadir}/applications/asus-kbd-rgb-gui.desktop
 %{_datadir}/icons/hicolor/scalable/apps/asus-kbd-rgb-gui.svg
 %{_sysconfdir}/xdg/autostart/asus-kbd-rgb-restore.desktop
 %{_udevrulesdir}/99-asus-kbd-rgb.rules
 %{_unitdir}/asus-kbd-rgb.service
+%{_unitdir}/asus-kbd-rgb-hotkey.service
