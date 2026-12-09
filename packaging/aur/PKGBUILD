@@ -31,6 +31,7 @@ package() {
     install -Dm755 tools/asus-kbd-rgb-gui    "${pkgdir}/usr/bin/asus-kbd-rgb-gui"
     install -Dm755 tools/asus-kbd-rgb-state  "${pkgdir}/usr/bin/asus-kbd-rgb-state"
     install -Dm755 tools/asus-kbd-rgb-hotkey "${pkgdir}/usr/bin/asus-kbd-rgb-hotkey"
+    install -Dm755 tools/asus-kbd-rgb-notify "${pkgdir}/usr/bin/asus-kbd-rgb-notify"
 
     # Desktop, icon, udev, systemd
     install -Dm644 data/asus-kbd-rgb-gui.desktop \
@@ -39,6 +40,8 @@ package() {
         "${pkgdir}/usr/share/icons/hicolor/scalable/apps/asus-kbd-rgb-gui.svg"
     install -Dm644 data/asus-kbd-rgb-restore.desktop \
         "${pkgdir}/etc/xdg/autostart/asus-kbd-rgb-restore.desktop"
+    install -Dm644 data/asus-kbd-rgb-notify.desktop \
+        "${pkgdir}/etc/xdg/autostart/asus-kbd-rgb-notify.desktop"
     install -Dm644 data/99-asus-kbd-rgb.rules \
         "${pkgdir}/usr/lib/udev/rules.d/99-asus-kbd-rgb.rules"
 

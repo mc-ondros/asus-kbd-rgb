@@ -130,8 +130,10 @@ evdev level so the shortcut works even when the GUI is closed, right after boot,
 and on both Wayland and X11.
 
 It also drives smooth software lighting **Effects** (**Static**, **Breathing**,
-**Rainbow cycle**, **Palette fade**, **Pulse / Strobe**, and **Candle flicker**)
-with adjustable speed and brightness.
+**Rainbow cycle**, **Palette fade**, **Pulse / Strobe**, **Candle flicker**,
+and **Battery status**) with adjustable speed and brightness, plus an
+optional **Effect shortcut** and **Notification flash** (pulses the keyboard
+when a desktop notification arrives).
 
 ### CLI
 

@@ -41,6 +41,7 @@ EFFECTS = [
     ("fade", "Palette fade"),
     ("strobe", "Pulse / Strobe"),
     ("candle", "Candle flicker"),
+    ("battery", "Battery status"),
 ]
 UDEV_RULE = r"""# ASUS Vivobook LampArray RGB keyboard (ITE5570, 0B05:5570)
 # Let local users change the keyboard colour without root.
@@ -166,6 +167,12 @@ def load_hotkey_cfg():
         "effect_color": "#00aaff",
         "effect_speed": 50,
         "effect_brightness": 100,
+        "effect_hk_enabled": False,
+        "effect_hk_modifiers": ["Ctrl", "Alt"],
+        "effect_hk_key": "E",
+        "effect_hk_evdev_code": 18,
+        "notify_enabled": True,
+        "notify_color": "#00ffcc",
     }
     for p in (hotkey_cfg_path(), SYS_HOTKEY_CFG, USER_HOTKEY_CFG):
         try:
@@ -281,7 +288,7 @@ class Window(Gtk.ApplicationWindow):
         box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
         srow = Gtk.Box(spacing=8)
-        srow.append(Gtk.Label(label="Global shortcut", xalign=0, hexpand=True))
+        srow.append(Gtk.Label(label="Colour shortcut", xalign=0, hexpand=True))
         self.hk_switch = Gtk.Switch(valign=Gtk.Align.CENTER)
         self.hk_switch.set_active(bool(self.hcfg.get("enabled")))
         self.hk_switch.connect("state-set", self.on_hk_toggle)
@@ -289,9 +296,40 @@ class Window(Gtk.ApplicationWindow):
 
         self.hk_btn = Gtk.Button()
         self.hk_btn.set_tooltip_text("Click and press any key combination")
-        self.hk_btn.connect("clicked", self.start_record)
+        self.hk_btn.connect("clicked", lambda _b: self.start_record("color"))
         srow.append(self.hk_btn)
         box.append(srow)
+
+        erow2 = Gtk.Box(spacing=8)
+        erow2.append(Gtk.Label(label="Effect shortcut", xalign=0, hexpand=True))
+        self.ehk_switch = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.ehk_switch.set_active(bool(self.hcfg.get("effect_hk_enabled")))
+        self.ehk_switch.connect("state-set", self.on_ehk_toggle)
+        erow2.append(self.ehk_switch)
+
+        self.ehk_btn = Gtk.Button()
+        self.ehk_btn.set_tooltip_text("Click and press any key combination to cycle effects")
+        self.ehk_btn.connect("clicked", lambda _b: self.start_record("effect"))
+        erow2.append(self.ehk_btn)
+        box.append(erow2)
+
+        nrow = Gtk.Box(spacing=8)
+        nrow.append(Gtk.Label(label="Notification flash", xalign=0, hexpand=True))
+        self.nf_switch = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.nf_switch.set_active(bool(self.hcfg.get("notify_enabled", True)))
+        self.nf_switch.connect("state-set", self.on_nf_toggle)
+        nrow.append(self.nf_switch)
+
+        self.nf_color_btn = Gtk.Button()
+        self.nf_color_btn.add_css_class("chip")
+        self.nf_color_btn.set_tooltip_text("Pick notification flash colour")
+        self.nf_color_btn.connect("clicked", self.pick_notify_color)
+        nrow.append(self.nf_color_btn)
+
+        nf_test = Gtk.Button(label="Test")
+        nf_test.connect("clicked", self.test_notify_flash)
+        nrow.append(nf_test)
+        box.append(nrow)
 
         crow = Gtk.Box(spacing=6)
         crow.append(Gtk.Label(label="Cycle:", xalign=0))
@@ -335,6 +373,9 @@ class Window(Gtk.ApplicationWindow):
             hx = h.lstrip("#")
             if len(hx) == 6:
                 css += f".ch{hx} {{ background: #{hx}; }}\n".encode()
+        nf = self.hcfg.get("notify_color", "#00ffcc").lstrip("#")
+        if len(nf) == 6:
+            css += f".nfcol {{ background: #{nf}; }}\n".encode()
         self.css.load_from_string(css.decode())
         self.preview.set_label(f"#{r:02X}{g:02X}{b:02X}  –  click to pick")
 
@@ -342,8 +383,13 @@ class Window(Gtk.ApplicationWindow):
     def refresh_hotkey_ui(self):
         mods = self.hcfg.get("modifiers") or []
         key = self.hcfg.get("key") or "?"
-        label = " + ".join(list(mods) + [key])
-        self.hk_btn.set_label(label)
+        self.hk_btn.set_label(" + ".join(list(mods) + [key]))
+
+        emods = self.hcfg.get("effect_hk_modifiers") or []
+        ekey = self.hcfg.get("effect_hk_key") or "?"
+        self.ehk_btn.set_label(" + ".join(list(emods) + [ekey]))
+
+        self.nf_color_btn.add_css_class("nfcol")
 
         while (ch := self.cycle_box.get_first_child()) is not None:
             self.cycle_box.remove(ch)
@@ -368,9 +414,46 @@ class Window(Gtk.ApplicationWindow):
         self._save_hcfg()
         return False
 
-    def start_record(self, _b):
-        self._recording = True
-        self.hk_btn.set_label("Press keys… (Esc cancels)")
+    def on_ehk_toggle(self, _sw, state):
+        self.hcfg["effect_hk_enabled"] = bool(state)
+        self._save_hcfg()
+        return False
+
+    def on_nf_toggle(self, _sw, state):
+        self.hcfg["notify_enabled"] = bool(state)
+        self._save_hcfg()
+        return False
+
+    def pick_notify_color(self, _b):
+        dlg = Gtk.ColorDialog(title="Notification flash colour", with_alpha=False)
+        cur = Gdk.RGBA()
+        cur.parse(self.hcfg.get("notify_color", "#00ffcc"))
+        dlg.choose_rgba(self, cur, None, self._nf_picked)
+
+    def _nf_picked(self, dlg, res):
+        try:
+            c = dlg.choose_rgba_finish(res)
+        except GLib.Error:
+            return
+        self.hcfg["notify_color"] = "#%02x%02x%02x" % (
+            round(c.red * 255), round(c.green * 255), round(c.blue * 255)
+        )
+        self._save_hcfg()
+        self.refresh_hotkey_ui()
+
+    def test_notify_flash(self, _b):
+        col = self.hcfg.get("notify_color", "#00ffcc")
+        for fp in ("/var/lib/asus-kbd-rgb/flash",
+                   os.path.join(os.path.dirname(USER_HOTKEY_CFG), "asus-kbd-rgb-flash")):
+            if os.access(os.path.dirname(fp), os.W_OK):
+                with open(fp, "w") as f:
+                    f.write(col)
+                return
+
+    def start_record(self, target="color"):
+        self._recording = target
+        btn = self.ehk_btn if target == "effect" else self.hk_btn
+        btn.set_label("Press keys… (Esc cancels)")
 
     def on_key_pressed(self, _ctrl, keyval, keycode, state):
         if not self._recording:
@@ -402,12 +485,20 @@ class Window(Gtk.ApplicationWindow):
         name = Gdk.keyval_name(keyval) or f"Key{keycode}"
         if len(name) == 1:
             name = name.upper()
+        target = self._recording
         self._recording = False
-        self.hcfg["modifiers"] = mods
-        self.hcfg["key"] = name
-        self.hcfg["evdev_code"] = max(0, int(keycode) - 8)
-        self.hcfg["enabled"] = True
-        self.hk_switch.set_active(True)
+        if target == "effect":
+            self.hcfg["effect_hk_modifiers"] = mods
+            self.hcfg["effect_hk_key"] = name
+            self.hcfg["effect_hk_evdev_code"] = max(0, int(keycode) - 8)
+            self.hcfg["effect_hk_enabled"] = True
+            self.ehk_switch.set_active(True)
+        else:
+            self.hcfg["modifiers"] = mods
+            self.hcfg["key"] = name
+            self.hcfg["evdev_code"] = max(0, int(keycode) - 8)
+            self.hcfg["enabled"] = True
+            self.hk_switch.set_active(True)
         self._save_hcfg()
         self.refresh_hotkey_ui()
         return True

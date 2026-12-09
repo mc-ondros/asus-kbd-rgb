@@ -26,6 +26,7 @@ install -Dm755 tools/asus-kbd-rgb        "$WORK/data/usr/bin/asus-kbd-rgb"
 install -Dm755 tools/asus-kbd-rgb-gui    "$WORK/data/usr/bin/asus-kbd-rgb-gui"
 install -Dm755 tools/asus-kbd-rgb-state  "$WORK/data/usr/bin/asus-kbd-rgb-state"
 install -Dm755 tools/asus-kbd-rgb-hotkey "$WORK/data/usr/bin/asus-kbd-rgb-hotkey"
+install -Dm755 tools/asus-kbd-rgb-notify "$WORK/data/usr/bin/asus-kbd-rgb-notify"
 
 install -Dm644 data/asus-kbd-rgb-gui.desktop \
     "$WORK/data/usr/share/applications/asus-kbd-rgb-gui.desktop"
@@ -33,6 +34,8 @@ install -Dm644 data/asus-kbd-rgb-gui.svg \
     "$WORK/data/usr/share/icons/hicolor/scalable/apps/asus-kbd-rgb-gui.svg"
 install -Dm644 data/asus-kbd-rgb-restore.desktop \
     "$WORK/data/etc/xdg/autostart/asus-kbd-rgb-restore.desktop"
+install -Dm644 data/asus-kbd-rgb-notify.desktop \
+    "$WORK/data/etc/xdg/autostart/asus-kbd-rgb-notify.desktop"
 install -Dm644 data/99-asus-kbd-rgb.rules \
     "$WORK/data/lib/udev/rules.d/99-asus-kbd-rgb.rules"
 sed 's|/usr/local/bin/|/usr/bin/|g' data/asus-kbd-rgb.service | \

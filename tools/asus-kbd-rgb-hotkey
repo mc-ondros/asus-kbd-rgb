@@ -27,9 +27,14 @@ import time
 
 LED = "/sys/class/leds/asus:rgb:kbd_backlight"
 SYS_CFG = "/var/lib/asus-kbd-rgb/hotkey.json"
+SYS_FLASH = "/var/lib/asus-kbd-rgb/flash"
 USER_CFG = os.path.join(
     os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
     "asus-kbd-rgb-hotkey.json",
+)
+USER_FLASH = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+    "asus-kbd-rgb-flash",
 )
 
 DEFAULT_CFG = {
@@ -46,9 +51,16 @@ DEFAULT_CFG = {
     "effect_color": "#00aaff",
     "effect_speed": 50,
     "effect_brightness": 100,
+    "effect_hk_enabled": False,
+    "effect_hk_modifiers": ["Ctrl", "Alt"],
+    "effect_hk_key": "E",
+    "effect_hk_evdev_code": 18,  # KEY_E
+    "notify_enabled": True,
+    "notify_color": "#00ffcc",
 }
 
-EFFECTS = ("static", "breathing", "rainbow", "fade", "strobe", "candle", "auto")
+EFFECTS = ("static", "breathing", "rainbow", "fade", "strobe", "candle", "battery", "auto")
+CYCLE_EFFECTS = ("static", "breathing", "rainbow", "fade", "strobe", "candle", "battery")
 
 # Linux input_event (64-bit): timeval (16B) + type (H) + code (H) + value (i)
 EVENT_FMT = "llHHi"
@@ -165,6 +177,19 @@ def apply_hex_color(hexc):
     return apply_rgb(*_parse_hex(hexc))
 
 
+def _read_battery():
+    for bat in sorted(glob.glob("/sys/class/power_supply/BAT*")):
+        try:
+            with open(os.path.join(bat, "capacity")) as f:
+                cap = max(0, min(100, int(f.read().strip())))
+            with open(os.path.join(bat, "status")) as f:
+                status = f.read().strip()
+            return cap, status
+        except (OSError, ValueError):
+            continue
+    return 100, "Full"
+
+
 class EffectRunner(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True)
@@ -176,6 +201,31 @@ class EffectRunner(threading.Thread):
         self._candle_cur = (255, 110, 10)
         self._candle_tgt = (255, 110, 10)
         self._candle_next = 0.0
+        self._bat_cache = (100, "Full", 0.0)
+        self._flash_until = 0.0
+        self._flash_start = 0.0
+        self._flash_rgb = (0, 255, 204)
+
+    def trigger_flash(self, hexc="#00ffcc"):
+        try:
+            rgb = _parse_hex(hexc)
+        except ValueError:
+            rgb = (0, 255, 204)
+        now = time.monotonic()
+        with self._lock:
+            self._flash_rgb = rgb
+            self._flash_start = now
+            self._flash_until = now + 0.9
+            self._last_rgb = None
+        self._wakeup.set()
+
+    def _get_battery(self):
+        cap, st, ts = self._bat_cache
+        now = time.monotonic()
+        if now - ts > 2.0:
+            cap, st = _read_battery()
+            self._bat_cache = (cap, st, now)
+        return cap, st
 
     def update(self, cfg):
         with self._lock:
@@ -227,9 +277,42 @@ class EffectRunner(threading.Thread):
 
     def run(self):
         t0 = time.monotonic()
+        was_flashing = False
         while True:
+            now = time.monotonic()
             with self._lock:
                 cfg = self._cfg
+                flashing = now < self._flash_until
+                flash_start = self._flash_start
+                flash_rgb = self._flash_rgb
+
+            if flashing:
+                was_flashing = True
+                self._wakeup.clear()
+                dt = now - flash_start
+                # Crisp double-pulse over 0.9s
+                k = max(0.0, math.sin(dt / 0.9 * 2.0 * math.pi * 2.0 - math.pi / 2.0) * 0.5 + 0.5)
+                if dt < 0.45:
+                    k = math.sin(dt / 0.45 * math.pi)
+                else:
+                    k = math.sin((dt - 0.45) / 0.45 * math.pi)
+                self._write_frame(flash_rgb[0] * k, flash_rgb[1] * k, flash_rgb[2] * k)
+                self._wakeup.wait(0.025)
+                continue
+
+            if was_flashing:
+                was_flashing = False
+                self._last_rgb = None
+                eff_now = cfg.get("effect", "static")
+                if eff_now == "static":
+                    apply_hex_color(cfg.get("effect_color", "#00aaff"))
+                elif eff_now == "auto" and os.access(os.path.join(LED, "autonomous"), os.W_OK):
+                    try:
+                        with open(os.path.join(LED, "autonomous"), "w") as f:
+                            f.write("1")
+                    except OSError:
+                        pass
+
             effect = cfg.get("effect", "static")
             if effect in ("static", "auto"):
                 self._wakeup.wait()
@@ -287,6 +370,21 @@ class EffectRunner(threading.Thread):
                     for i in range(3)
                 )
                 self._write_frame(*(self._candle_cur[i] * br for i in range(3)))
+            elif effect == "battery":
+                cap, st = self._get_battery()
+                if cap <= 15:
+                    base = (255, 16, 16)
+                elif cap <= 50:
+                    f = (cap - 15) / 35.0
+                    base = (255, int(16 + (170 - 16) * f), 0)
+                else:
+                    f = (cap - 50) / 50.0
+                    base = (int(255 * (1 - f)), int(170 + (255 - 170) * f), int(68 * f))
+                if st == "Charging" or (cap <= 15 and st == "Discharging"):
+                    k = (0.2 + 0.8 * (0.5 - 0.5 * math.cos(t * mul * 1.8))) * br
+                else:
+                    k = br
+                self._write_frame(base[0] * k, base[1] * k, base[2] * k)
 
             self._wakeup.wait(0.033)
 
@@ -368,6 +466,19 @@ def run_daemon():
             effects.update(cfg)
             reload_flag[0] = False
 
+        for fp in (SYS_FLASH, USER_FLASH):
+            if os.path.exists(fp):
+                try:
+                    with open(fp) as f:
+                        fcol = f.read().strip()
+                except OSError:
+                    fcol = ""
+                try:
+                    os.unlink(fp)
+                except OSError:
+                    pass
+                effects.trigger_flash(fcol or cfg.get("notify_color", "#00ffcc"))
+
         now = time.monotonic()
         if not fds or now - last_scan > 10.0:
             new_fds = {}
@@ -428,23 +539,21 @@ def run_daemon():
                         held_mods[(fd, code)] = MOD_CODES[code]
                     continue
 
-                if value != 1 or not cfg.get("enabled"):
+                if value != 1:
                     continue
 
-                target = int(cfg.get("evdev_code") or 0)
-                if not target or code != target:
-                    continue
-
-                want_mods = set(cfg.get("modifiers") or [])
                 active_mods = set(held_mods.values())
-                if active_mods == want_mods:
+
+                # 1) Colour cycle shortcut
+                target = int(cfg.get("evdev_code") or 0)
+                if cfg.get("enabled") and target and code == target and active_mods == set(cfg.get("modifiers") or []):
                     colors = cfg.get("colors") or DEFAULT_CFG["colors"]
                     if colors:
                         idx = (int(cfg.get("index", -1)) + 1) % len(colors)
                         col = colors[idx]
                         cfg["index"] = idx
                         cfg["effect_color"] = col
-                        if cfg.get("effect") in ("auto", "rainbow", "fade", "candle"):
+                        if cfg.get("effect") in ("auto", "rainbow", "fade", "candle", "battery"):
                             cfg["effect"] = "static"
                         if cfg.get("effect") == "static":
                             apply_hex_color(col)
@@ -455,13 +564,41 @@ def run_daemon():
                         except OSError:
                             pass
 
+                # 2) Effect cycle shortcut
+                etarget = int(cfg.get("effect_hk_evdev_code") or 0)
+                if cfg.get("effect_hk_enabled") and etarget and code == etarget and active_mods == set(cfg.get("effect_hk_modifiers") or []):
+                    cur_eff = cfg.get("effect", "static")
+                    eidx = (CYCLE_EFFECTS.index(cur_eff) + 1) % len(CYCLE_EFFECTS) if cur_eff in CYCLE_EFFECTS else 0
+                    new_eff = CYCLE_EFFECTS[eidx]
+                    cfg["effect"] = new_eff
+                    if new_eff == "static":
+                        apply_hex_color(cfg.get("effect_color", "#00aaff"))
+                    effects.update(cfg)
+                    try:
+                        save_cfg(cfg, path)
+                        last_mtime = os.stat(path).st_mtime
+                    except OSError:
+                        pass
+
+
+def trigger_flash_file(hexc=None):
+    fp = SYS_FLASH if os.access(os.path.dirname(SYS_FLASH), os.W_OK) else USER_FLASH
+    os.makedirs(os.path.dirname(fp), exist_ok=True)
+    with open(fp, "w") as f:
+        f.write(hexc or "")
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cycle-once", action="store_true",
                     help="Cycle to the next configured colour and exit")
+    ap.add_argument("--flash", nargs="?", const="#00ffcc", metavar="RRGGBB",
+                    help="Trigger a notification flash on the running daemon")
     args = ap.parse_args()
+    if args.flash is not None:
+        trigger_flash_file(args.flash)
+        return
     if args.cycle_once:
         c = cycle_once()
         if not c:

@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+asus-kbd-rgb-notify - listen for desktop notifications on the session D-Bus
+and trigger a keyboard RGB flash via asus-kbd-rgb-hotkey.
+"""
+import json
+import os
+import time
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+SYS_CFG = "/var/lib/asus-kbd-rgb/hotkey.json"
+SYS_FLASH = "/var/lib/asus-kbd-rgb/flash"
+USER_CFG = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+    "asus-kbd-rgb-hotkey.json",
+)
+USER_FLASH = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+    "asus-kbd-rgb-flash",
+)
+
+
+def load_notify_cfg():
+    for p in (SYS_CFG, USER_CFG):
+        try:
+            with open(p) as f:
+                d = json.load(f)
+            return bool(d.get("notify_enabled", True)), d.get("notify_color", "#00ffcc")
+        except (OSError, ValueError):
+            continue
+    return True, "#00ffcc"
+
+
+def trigger_flash(color):
+    fp = SYS_FLASH if os.access(os.path.dirname(SYS_FLASH), os.W_OK) else USER_FLASH
+    os.makedirs(os.path.dirname(fp), exist_ok=True)
+    with open(fp, "w") as f:
+        f.write(color)
+
+
+def main():
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    bus.call_sync(
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus.Monitoring",
+        "BecomeMonitor",
+        GLib.Variant("(asu)", (["interface='org.freedesktop.Notifications',member='Notify'"], 0)),
+        None,
+        Gio.DBusCallFlags.NONE,
+        2000,
+        None,
+    )
+
+    last_flash = [0.0]
+
+    def on_message(_conn, msg, incoming):
+        if (
+            incoming
+            and msg.get_message_type() == Gio.DBusMessageType.METHOD_CALL
+            and msg.get_interface() == "org.freedesktop.Notifications"
+            and msg.get_member() == "Notify"
+        ):
+            now = time.monotonic()
+            if now - last_flash[0] < 1.5:
+                return msg
+            enabled, color = load_notify_cfg()
+            if enabled:
+                last_flash[0] = now
+                try:
+                    trigger_flash(color)
+                except OSError:
+                    pass
+        return msg
+
+    bus.add_filter(on_message)
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()
