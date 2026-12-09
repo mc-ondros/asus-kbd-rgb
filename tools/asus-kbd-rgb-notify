@@ -30,10 +30,10 @@ def load_notify_cfg():
         try:
             with open(p) as f:
                 d = json.load(f)
-            return bool(d.get("notify_enabled", True)), d.get("notify_color", "#00ffcc")
+            return bool(d.get("notify_enabled", True)), d.get("notify_color", "#ffffff")
         except (OSError, ValueError):
             continue
-    return True, "#00ffcc"
+    return True, "#ffffff"
 
 
 def trigger_flash(color):

@@ -172,7 +172,7 @@ def load_hotkey_cfg():
         "effect_hk_key": "E",
         "effect_hk_evdev_code": 18,
         "notify_enabled": True,
-        "notify_color": "#00ffcc",
+        "notify_color": "#ffffff",
     }
     for p in (hotkey_cfg_path(), SYS_HOTKEY_CFG, USER_HOTKEY_CFG):
         try:
@@ -373,7 +373,7 @@ class Window(Gtk.ApplicationWindow):
             hx = h.lstrip("#")
             if len(hx) == 6:
                 css += f".ch{hx} {{ background: #{hx}; }}\n".encode()
-        nf = self.hcfg.get("notify_color", "#00ffcc").lstrip("#")
+        nf = self.hcfg.get("notify_color", "#ffffff").lstrip("#")
         if len(nf) == 6:
             css += f".nfcol {{ background: #{nf}; }}\n".encode()
         self.css.load_from_string(css.decode())
@@ -427,7 +427,7 @@ class Window(Gtk.ApplicationWindow):
     def pick_notify_color(self, _b):
         dlg = Gtk.ColorDialog(title="Notification flash colour", with_alpha=False)
         cur = Gdk.RGBA()
-        cur.parse(self.hcfg.get("notify_color", "#00ffcc"))
+        cur.parse(self.hcfg.get("notify_color", "#ffffff"))
         dlg.choose_rgba(self, cur, None, self._nf_picked)
 
     def _nf_picked(self, dlg, res):
@@ -442,7 +442,7 @@ class Window(Gtk.ApplicationWindow):
         self.refresh_hotkey_ui()
 
     def test_notify_flash(self, _b):
-        col = self.hcfg.get("notify_color", "#00ffcc")
+        col = self.hcfg.get("notify_color", "#ffffff")
         for fp in ("/var/lib/asus-kbd-rgb/flash",
                    os.path.join(os.path.dirname(USER_HOTKEY_CFG), "asus-kbd-rgb-flash")):
             if os.access(os.path.dirname(fp), os.W_OK):
