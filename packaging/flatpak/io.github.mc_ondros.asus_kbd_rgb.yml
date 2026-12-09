@@ -23,4 +23,4 @@ modules:
     sources:
       - type: git
         url: https://github.com/mc-ondros/asus-kbd-rgb.git
-        tag: v1.0.0
+        tag: v1.1.0

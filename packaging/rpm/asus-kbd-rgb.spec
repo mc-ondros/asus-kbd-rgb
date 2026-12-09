@@ -1,5 +1,5 @@
 Name:           asus-kbd-rgb
-Version:        1.0.0
+Version:        1.1.0
 Release:        1%{?dist}
 Summary:        Linux driver (DKMS), CLI and GTK4 GUI for ASUS Vivobook ITE5570 RGB keyboard
 License:        GPL-2.0-or-later

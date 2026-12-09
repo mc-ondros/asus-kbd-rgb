@@ -1,6 +1,6 @@
 # Maintainer: mc-ondros <popandrei2005ab@gmail.com>
 pkgname=asus-kbd-rgb
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="Linux driver (DKMS), CLI and GTK4 GUI for ASUS Vivobook ITE5570 LampArray RGB keyboard"
 arch=('x86_64')

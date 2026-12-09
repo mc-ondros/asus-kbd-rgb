@@ -66,10 +66,10 @@ PyGObject and GTK 4.
 
 ```sh
 # Arch / CachyOS (from GitHub Releases, or AUR PKGBUILD in packaging/aur/)
-sudo pacman -U asus-kbd-rgb-1.0.0-1-x86_64.pkg.tar.zst
+sudo pacman -U asus-kbd-rgb-1.1.0-1-x86_64.pkg.tar.zst
 
 # Debian / Ubuntu (from GitHub Releases)
-sudo apt install ./asus-kbd-rgb_1.0.0_all.deb
+sudo apt install ./asus-kbd-rgb_1.1.0_all.deb
 ```
 
 Or build and install from source:
