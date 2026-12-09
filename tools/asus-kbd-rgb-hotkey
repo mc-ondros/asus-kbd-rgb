@@ -11,6 +11,7 @@ import argparse
 import colorsys
 import fcntl
 import glob
+import grp
 import importlib.machinery
 import importlib.util
 import json
@@ -94,6 +95,12 @@ def save_cfg(cfg, path=None):
     tmp = p + ".tmp"
     with open(tmp, "w") as f:
         json.dump(cfg, f, indent=2)
+    if p == SYS_CFG and os.geteuid() == 0:
+        try:
+            os.chown(tmp, 0, grp.getgrnam("users").gr_gid)
+            os.chmod(tmp, 0o664)
+        except (KeyError, OSError):
+            pass
     os.replace(tmp, p)
 
 
@@ -384,7 +391,7 @@ def run_daemon():
             continue
 
         try:
-            readable, _, _ = select.select(list(fds.keys()), [], [], 2.0)
+            readable, _, _ = select.select(list(fds.keys()), [], [], 0.25)
         except (OSError, ValueError):
             readable = []
             for fd in list(fds.keys()):

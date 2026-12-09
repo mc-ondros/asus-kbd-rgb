@@ -42,8 +42,9 @@ modprobe -r $NAME 2>/dev/null || true
 modprobe $NAME
 udevadm settle
 systemctl daemon-reload
-systemctl enable --now asus-kbd-rgb.service >/dev/null 2>&1 || true
-systemctl enable --now asus-kbd-rgb-hotkey.service >/dev/null 2>&1 || true
+systemctl enable asus-kbd-rgb.service asus-kbd-rgb-hotkey.service >/dev/null 2>&1 || true
+systemctl start asus-kbd-rgb.service >/dev/null 2>&1 || true
+systemctl restart asus-kbd-rgb-hotkey.service >/dev/null 2>&1 || true
 
 if [ -d /sys/class/leds/asus:rgb:kbd_backlight ]; then
     echo "Done: /sys/class/leds/asus:rgb:kbd_backlight is ready."
