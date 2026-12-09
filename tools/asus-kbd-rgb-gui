@@ -34,6 +34,14 @@ USER_HOTKEY_CFG = os.path.join(os.environ.get("XDG_CONFIG_HOME",
                                "asus-kbd-rgb-hotkey.json")
 DEFAULT_CYCLE = ["#ffffff", "#ff0000", "#ff6a00", "#ffd000", "#00ff00",
                  "#00ffcc", "#00aaff", "#0000ff", "#8000ff", "#ff00ff"]
+EFFECTS = [
+    ("static", "Static"),
+    ("breathing", "Breathing"),
+    ("rainbow", "Rainbow cycle"),
+    ("fade", "Palette fade"),
+    ("strobe", "Pulse / Strobe"),
+    ("candle", "Candle flicker"),
+]
 UDEV_RULE = r"""# ASUS Vivobook LampArray RGB keyboard (ITE5570, 0B05:5570)
 # Let local users change the keyboard colour without root.
 
@@ -154,6 +162,10 @@ def load_hotkey_cfg():
         "evdev_code": 46,
         "colors": list(DEFAULT_CYCLE),
         "index": 0,
+        "effect": "static",
+        "effect_color": "#00aaff",
+        "effect_speed": 50,
+        "effect_brightness": 100,
     }
     for p in (hotkey_cfg_path(), SYS_HOTKEY_CFG, USER_HOTKEY_CFG):
         try:
@@ -247,6 +259,25 @@ class Window(Gtk.ApplicationWindow):
         # global shortcut & cycle colours
         self.hcfg = load_hotkey_cfg()
         self._recording = False
+
+        # effect & speed
+        erow = Gtk.Box(spacing=8)
+        erow.append(Gtk.Label(label="Effect", xalign=0))
+        self.effect_dd = Gtk.DropDown.new_from_strings([lbl for _, lbl in EFFECTS])
+        cur_eff = self.hcfg.get("effect", "static")
+        eff_ids = [eid for eid, _ in EFFECTS]
+        self.effect_dd.set_selected(eff_ids.index(cur_eff) if cur_eff in eff_ids else 0)
+        self.effect_dd.connect("notify::selected", self.on_effect_changed)
+        erow.append(self.effect_dd)
+        erow.append(Gtk.Label(label="Speed", xalign=0))
+        self.speed_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 100, 1)
+        self.speed_scale.set_hexpand(True)
+        self.speed_scale.set_draw_value(False)
+        self.speed_scale.set_value(int(self.hcfg.get("effect_speed", 50)))
+        self.speed_scale.connect("value-changed", self.on_speed_changed)
+        erow.append(self.speed_scale)
+        box.append(erow)
+
         box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
         srow = Gtk.Box(spacing=8)
@@ -410,7 +441,7 @@ class Window(Gtk.ApplicationWindow):
         self.backend, err = open_backend()
         if self.backend:
             self.status.set_label(f"Connected ({self.backend.name})")
-            if not self.cfg.get("auto"):
+            if not self.cfg.get("auto") and self.hcfg.get("effect", "static") == "static":
                 self.apply()
         elif err == "permission":
             self.status.set_label("No permission to access the keyboard")
@@ -488,11 +519,40 @@ class Window(Gtk.ApplicationWindow):
         self.set_color((round(c.red * 255), round(c.green * 255),
                         round(c.blue * 255)))
 
+    def on_effect_changed(self, dd, _pspec):
+        if self._sync:
+            return
+        idx = dd.get_selected()
+        eff = EFFECTS[idx][0] if 0 <= idx < len(EFFECTS) else "static"
+        self.hcfg["effect"] = eff
+        self.hcfg["effect_color"] = "#%02x%02x%02x" % tuple(self.rgb)
+        self.hcfg["effect_brightness"] = int(self.scales["br"].get_value())
+        self.hcfg["effect_speed"] = int(self.speed_scale.get_value())
+        self._save_hcfg()
+        if eff == "static":
+            self.apply()
+
+    def on_speed_changed(self, _sc):
+        if self._sync:
+            return
+        self.hcfg["effect_speed"] = int(self.speed_scale.get_value())
+        self._save_hcfg()
+
     def apply(self):
         br = int(self.scales["br"].get_value())
-        self.cfg = {"color": "#%02x%02x%02x" % tuple(self.rgb),
-                    "brightness": br, "auto": False}
+        hexc = "#%02x%02x%02x" % tuple(self.rgb)
+        self.cfg = {"color": hexc, "brightness": br, "auto": False}
         save_cfg(self.cfg)
+
+        eff = EFFECTS[self.effect_dd.get_selected()][0]
+        self.hcfg["effect"] = eff
+        self.hcfg["effect_color"] = hexc
+        self.hcfg["effect_brightness"] = br
+        self.hcfg["effect_speed"] = int(self.speed_scale.get_value())
+        self._save_hcfg()
+
+        if eff != "static":
+            return
         if not self.backend:
             return
         try:
@@ -504,6 +564,8 @@ class Window(Gtk.ApplicationWindow):
     def firmware_mode(self, _b):
         self.cfg["auto"] = True
         save_cfg(self.cfg)
+        self.hcfg["effect"] = "auto"
+        self._save_hcfg()
         if self.backend:
             try:
                 self.backend.auto()

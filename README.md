@@ -129,6 +129,10 @@ it cycles through. Once enabled, `asus-kbd-rgb-hotkey.service` listens at the
 evdev level so the shortcut works even when the GUI is closed, right after boot,
 and on both Wayland and X11.
 
+It also drives smooth software lighting **Effects** (**Static**, **Breathing**,
+**Rainbow cycle**, **Palette fade**, **Pulse / Strobe**, and **Candle flicker**)
+with adjustable speed and brightness.
+
 ### CLI
 
 ```sh

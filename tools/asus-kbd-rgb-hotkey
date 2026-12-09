@@ -8,16 +8,20 @@ screens, Wayland, X11, or TTYs). Reads configuration from:
   /var/lib/asus-kbd-rgb/hotkey.json  (or ~/.config/asus-kbd-rgb-hotkey.json)
 """
 import argparse
+import colorsys
 import fcntl
 import glob
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
+import random
 import select
 import signal
 import struct
 import sys
+import threading
 import time
 
 LED = "/sys/class/leds/asus:rgb:kbd_backlight"
@@ -37,7 +41,13 @@ DEFAULT_CFG = {
         "#00ffcc", "#00aaff", "#0000ff", "#8000ff", "#ff00ff",
     ],
     "index": 0,
+    "effect": "static",
+    "effect_color": "#00aaff",
+    "effect_speed": 50,
+    "effect_brightness": 100,
 }
+
+EFFECTS = ("static", "breathing", "rainbow", "fade", "strobe", "candle", "auto")
 
 # Linux input_event (64-bit): timeval (16B) + type (H) + code (H) + value (i)
 EVENT_FMT = "llHHi"
@@ -98,20 +108,39 @@ def _load_cli_module():
     return None
 
 
-def apply_hex_color(hexc):
+def _parse_hex(hexc):
     h = hexc.lstrip("#")
-    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def apply_rgb(r, g, b, ensure_brightness=True):
     if os.access(os.path.join(LED, "multi_intensity"), os.W_OK):
         with open(os.path.join(LED, "multi_intensity"), "w") as f:
             f.write(f"{r} {g} {b}")
         br_path = os.path.join(LED, "brightness")
-        try:
-            with open(br_path) as f:
-                cur_br = int(f.read().strip())
-        except (OSError, ValueError):
-            cur_br = 255
-        with open(br_path, "w") as f:
-            f.write(str(cur_br if cur_br > 0 else 255))
+        if ensure_brightness:
+            try:
+                with open(br_path) as f:
+                    cur_br = int(f.read().strip())
+            except (OSError, ValueError):
+                cur_br = 255
+            with open(br_path, "w") as f:
+                f.write(str(cur_br if cur_br > 0 else 255))
+        else:
+            # Touch brightness once to ensure host mode if still autonomous
+            try:
+                with open(os.path.join(LED, "autonomous")) as f:
+                    auto = f.read().strip()
+            except OSError:
+                auto = "0"
+            if auto == "1":
+                try:
+                    with open(br_path) as f:
+                        cur_br = int(f.read().strip())
+                except (OSError, ValueError):
+                    cur_br = 255
+                with open(br_path, "w") as f:
+                    f.write(str(cur_br if cur_br > 0 else 255))
         return True
 
     mod = _load_cli_module()
@@ -123,6 +152,136 @@ def apply_hex_color(hexc):
             la.close()
             return True
     return False
+
+
+def apply_hex_color(hexc):
+    return apply_rgb(*_parse_hex(hexc))
+
+
+class EffectRunner(threading.Thread):
+    def __init__(self):
+        super().__init__(daemon=True)
+        self._lock = threading.Lock()
+        self._wakeup = threading.Event()
+        self._cfg = dict(DEFAULT_CFG)
+        self._last_rgb = None
+        self._hidraw = None
+        self._candle_cur = (255, 110, 10)
+        self._candle_tgt = (255, 110, 10)
+        self._candle_next = 0.0
+
+    def update(self, cfg):
+        with self._lock:
+            self._cfg = dict(cfg)
+            self._last_rgb = None
+        self._wakeup.set()
+
+    def _write_frame(self, r, g, b):
+        rgb = (max(0, min(255, int(r))),
+               max(0, min(255, int(g))),
+               max(0, min(255, int(b))))
+        if rgb == self._last_rgb:
+            return
+        self._last_rgb = rgb
+        if os.access(os.path.join(LED, "multi_intensity"), os.W_OK):
+            try:
+                with open(os.path.join(LED, "multi_intensity"), "w") as f:
+                    f.write(f"{rgb[0]} {rgb[1]} {rgb[2]}")
+                try:
+                    with open(os.path.join(LED, "autonomous")) as f:
+                        is_auto = f.read().strip() == "1"
+                except OSError:
+                    is_auto = False
+                if is_auto:
+                    with open(os.path.join(LED, "brightness"), "w") as f:
+                        f.write("255")
+                return
+            except OSError:
+                pass
+
+        if self._hidraw is None:
+            mod = _load_cli_module()
+            if mod:
+                p = mod.find_hidraw()
+                if p:
+                    try:
+                        self._hidraw = mod.LampArray(p)
+                    except OSError:
+                        self._hidraw = None
+        if self._hidraw is not None:
+            try:
+                self._hidraw.fill(*rgb)
+            except OSError:
+                try:
+                    self._hidraw.close()
+                except OSError:
+                    pass
+                self._hidraw = None
+
+    def run(self):
+        t0 = time.monotonic()
+        while True:
+            with self._lock:
+                cfg = self._cfg
+            effect = cfg.get("effect", "static")
+            if effect in ("static", "auto"):
+                self._wakeup.wait()
+                self._wakeup.clear()
+                continue
+
+            self._wakeup.clear()
+            t = time.monotonic() - t0
+            br = max(0, min(100, int(cfg.get("effect_brightness", 100)))) / 100.0
+            spd = max(1, min(100, int(cfg.get("effect_speed", 50))))
+            mul = 0.25 + (spd / 100.0) * 2.75
+
+            if br == 0.0:
+                self._write_frame(0, 0, 0)
+                self._wakeup.wait(0.25)
+                continue
+
+            if effect == "breathing":
+                r0, g0, b0 = _parse_hex(cfg.get("effect_color", "#00aaff"))
+                k = (0.04 + 0.96 * (0.5 - 0.5 * math.cos(t * mul * 1.8))) * br
+                self._write_frame(r0 * k, g0 * k, b0 * k)
+            elif effect == "rainbow":
+                r, g, b = colorsys.hsv_to_rgb((t * mul * 0.12) % 1.0, 1.0, br)
+                self._write_frame(r * 255, g * 255, b * 255)
+            elif effect == "fade":
+                cols = cfg.get("colors") or DEFAULT_CFG["colors"]
+                u = (t * mul * 0.35) % len(cols)
+                i = int(u)
+                f = u - i
+                c1 = _parse_hex(cols[i])
+                c2 = _parse_hex(cols[(i + 1) % len(cols)])
+                self._write_frame(
+                    (c1[0] + (c2[0] - c1[0]) * f) * br,
+                    (c1[1] + (c2[1] - c1[1]) * f) * br,
+                    (c1[2] + (c2[2] - c1[2]) * f) * br,
+                )
+            elif effect == "strobe":
+                r0, g0, b0 = _parse_hex(cfg.get("effect_color", "#00aaff"))
+                ph = (t * mul * 1.4) % 1.0
+                k = (1.0 if ph < 0.16 else max(0.0, 1.0 - (ph - 0.16) * 3.2)) * br
+                self._write_frame(r0 * k, g0 * k, b0 * k)
+            elif effect == "candle":
+                now = time.monotonic()
+                if now >= self._candle_next:
+                    inten = random.uniform(0.55, 1.0)
+                    self._candle_tgt = (
+                        255 * inten,
+                        random.uniform(75, 140) * inten,
+                        random.uniform(4, 18) * inten,
+                    )
+                    self._candle_next = now + random.uniform(0.07, 0.18) / max(0.5, mul * 0.7)
+                a = 0.25
+                self._candle_cur = tuple(
+                    self._candle_cur[i] + (self._candle_tgt[i] - self._candle_cur[i]) * a
+                    for i in range(3)
+                )
+                self._write_frame(*(self._candle_cur[i] * br for i in range(3)))
+
+            self._wakeup.wait(0.033)
 
 
 def cycle_once(path=None):
@@ -181,6 +340,8 @@ def run_daemon():
     path = cfg_path()
     last_mtime = 0.0
     cfg = DEFAULT_CFG
+    effects = EffectRunner()
+    effects.start()
     fds = open_keyboards()
     held_mods = {}  # (fd, code) -> mod_name
     last_scan = time.monotonic()
@@ -197,6 +358,7 @@ def run_daemon():
 
         if reload_flag[0]:
             cfg = load_cfg(path)
+            effects.update(cfg)
             reload_flag[0] = False
 
         now = time.monotonic()
@@ -272,13 +434,19 @@ def run_daemon():
                     colors = cfg.get("colors") or DEFAULT_CFG["colors"]
                     if colors:
                         idx = (int(cfg.get("index", -1)) + 1) % len(colors)
-                        if apply_hex_color(colors[idx]):
-                            cfg["index"] = idx
-                            try:
-                                save_cfg(cfg, path)
-                                last_mtime = os.stat(path).st_mtime
-                            except OSError:
-                                pass
+                        col = colors[idx]
+                        cfg["index"] = idx
+                        cfg["effect_color"] = col
+                        if cfg.get("effect") in ("auto", "rainbow", "fade", "candle"):
+                            cfg["effect"] = "static"
+                        if cfg.get("effect") == "static":
+                            apply_hex_color(col)
+                        effects.update(cfg)
+                        try:
+                            save_cfg(cfg, path)
+                            last_mtime = os.stat(path).st_mtime
+                        except OSError:
+                            pass
 
 
 def main():
