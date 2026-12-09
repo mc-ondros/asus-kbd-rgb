@@ -25,6 +25,7 @@
 #include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #define USB_VENDOR_ID_ASUSTEK		0x0b05
 #define I2C_DEVICE_ID_ASUS_ITE5570	0x5570
@@ -52,6 +53,7 @@ struct asus_la {
 	struct led_classdev_mc mc;
 	struct mc_subled subled[3];
 	struct mutex lock;		/* protects buf and state below */
+	struct delayed_work resume_work;
 	u8 *buf;			/* DMA-safe transfer buffer */
 
 	u16 lamp_count;
@@ -274,6 +276,10 @@ static int la_query(struct asus_la *la)
 	return 0;
 }
 
+#ifdef CONFIG_PM
+static void asus_la_resume_work(struct work_struct *work);
+#endif
+
 static int asus_la_probe(struct hid_device *hdev,
 			 const struct hid_device_id *id)
 {
@@ -308,6 +314,9 @@ static int asus_la_probe(struct hid_device *hdev,
 	la->hdev = hdev;
 	la->autonomous = true;
 	mutex_init(&la->lock);
+#ifdef CONFIG_PM
+	INIT_DELAYED_WORK(&la->resume_work, asus_la_resume_work);
+#endif
 	hid_set_drvdata(hdev, la);
 
 	ret = hid_hw_open(hdev);
@@ -363,6 +372,9 @@ static void asus_la_remove(struct hid_device *hdev)
 	struct asus_la *la = hid_get_drvdata(hdev);
 
 	if (la) {
+#ifdef CONFIG_PM
+		cancel_delayed_work_sync(&la->resume_work);
+#endif
 		/* Hand lighting control back to the firmware */
 		sysfs_remove_group(&la->mc.led_cdev.dev->kobj, &la_group);
 		led_classdev_multicolor_unregister(&la->mc);
@@ -374,6 +386,30 @@ static void asus_la_remove(struct hid_device *hdev)
 }
 
 #ifdef CONFIG_PM
+static void asus_la_resume_work(struct work_struct *work)
+{
+	struct asus_la *la = container_of(work, struct asus_la,
+					  resume_work.work);
+	int ret;
+
+	mutex_lock(&la->lock);
+	if (!la->autonomous) {
+		ret = la_apply_locked(la);
+		if (ret)
+			hid_warn(la->hdev, "failed to restore colour: %d\n", ret);
+	}
+	mutex_unlock(&la->lock);
+}
+
+static int asus_la_suspend(struct hid_device *hdev, pm_message_t message)
+{
+	struct asus_la *la = hid_get_drvdata(hdev);
+
+	if (la)
+		cancel_delayed_work_sync(&la->resume_work);
+	return 0;
+}
+
 static int asus_la_reset_resume(struct hid_device *hdev)
 {
 	struct asus_la *la = hid_get_drvdata(hdev);
@@ -382,6 +418,11 @@ static int asus_la_reset_resume(struct hid_device *hdev)
 		mutex_lock(&la->lock);
 		la_apply_locked(la);
 		mutex_unlock(&la->lock);
+		/*
+		 * ITE5570 / EC can take up to ~1 s to settle after s2idle wake
+		 * and may reset the LampArray state shortly after resume.
+		 */
+		schedule_delayed_work(&la->resume_work, msecs_to_jiffies(1000));
 	}
 	return 0;
 }
@@ -399,6 +440,7 @@ static struct hid_driver asus_la_driver = {
 	.probe		= asus_la_probe,
 	.remove		= asus_la_remove,
 #ifdef CONFIG_PM
+	.suspend	= asus_la_suspend,
 	.resume		= asus_la_reset_resume,
 	.reset_resume	= asus_la_reset_resume,
 #endif
